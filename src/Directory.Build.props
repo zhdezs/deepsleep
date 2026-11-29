@@ -14,7 +14,7 @@
                       （界面显示成 v3.2.3 · nebula.4）。换线时改名字，同线内不改。 -->
   <PropertyGroup>
     <Version>4.0.0</Version>
-    <FileVersion>4.0.0.1</FileVersion>
+    <FileVersion>4.0.0.2</FileVersion>
     <DeepSleepCode>aurora</DeepSleepCode>
   </PropertyGroup>
 

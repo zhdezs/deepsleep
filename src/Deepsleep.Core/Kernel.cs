@@ -373,7 +373,11 @@ public sealed partial class Kernel
         {
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
-            if (root.TryGetProperty("id", out var idEl) && idEl.TryGetInt32(out int v)) id = v;
+            // 必须先看类型再转：JsonElement.TryGetInt32 遇到字符串会抛 InvalidOperationException，
+            // 而不是返回 false。混合 Agent 的命令历史上把 agent id 也叫 "id"，前端一塞字符串
+            // 就会让整条命令在这里炸掉 —— 界面表现就是「点了没反应」。
+            if (root.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.Number
+                && idEl.TryGetInt32(out int v)) id = v;
             string cmd = GetStr(root, "cmd") ?? "";
             await DispatchAsync(cmd, root).ConfigureAwait(false);
             return JsonSerializer.Serialize(new { id, ok = true }, Json);
@@ -456,8 +460,8 @@ public sealed partial class Kernel
             // 混合 Agent：一套档案配齐六个模型（对话/看图/画图/生视频/听音频/看视频）
             case "hybridList": EmitHybrid(); break;
             case "hybridSave": HybridSave(a); break;
-            case "hybridDelete": HybridDelete(GetStr(a, "id") ?? ""); break;
-            case "hybridSelect": HybridSelect(GetStr(a, "id") ?? ""); break;
+            case "hybridDelete": HybridDelete(AgentIdOf(a)); break;
+            case "hybridSelect": HybridSelect(AgentIdOf(a)); break;
             case "hybridTest": await HybridTestAsync(a).ConfigureAwait(false); break;
             // 官方网关账号：邮箱验证码登录（额度按账号算，未登录走 5×10 的匿名额度）
             case "gatewaySendCode": GatewaySendCode(GetStr(a, "email") ?? ""); break;
@@ -532,10 +536,32 @@ public sealed partial class Kernel
     }
 
     private static int GetInt(JsonElement a, string name, int fallback)
-        => a.TryGetProperty(name, out var v) && v.TryGetInt32(out int n) ? n : fallback;
+    {
+        if (a.ValueKind != JsonValueKind.Object) return fallback;
+        // 同 InvokeAsync：类型不对时 TryGetInt32 会抛，不该让一条命令因为多余字段崩掉
+        return a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
+               && v.TryGetInt32(out int n) ? n : fallback;
+    }
 
     private static double GetDbl(JsonElement a, string name, double fallback)
-        => a.TryGetProperty(name, out var v) && v.TryGetDouble(out double n) ? n : fallback;
+    {
+        if (a.ValueKind != JsonValueKind.Object) return fallback;
+        return a.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
+               && v.TryGetDouble(out double n) ? n : fallback;
+    }
+
+    /// <summary>
+    /// 混合 Agent 的 id。早年这个参数就叫 "id"，和请求自带的数字 id 撞名，前端一传字符串
+    /// 整个 invoke 就抛异常。现在统一叫 agentId；老界面传字符串 id 也照样认。
+    /// </summary>
+    private static string AgentIdOf(JsonElement a)
+    {
+        if (a.ValueKind != JsonValueKind.Object) return "";
+        string? s = GetStr(a, "agentId");
+        if (s != null) return s.Trim();
+        if (a.TryGetProperty("id", out var v) && v.ValueKind == JsonValueKind.String) return (v.GetString() ?? "").Trim();
+        return "";
+    }
 
     private static bool GetBool(JsonElement a, string name)
     {

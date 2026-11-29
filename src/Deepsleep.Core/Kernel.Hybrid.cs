@@ -233,7 +233,8 @@ public sealed partial class Kernel
 
     private async Task HybridTestAsync(JsonElement a)
     {
-        string id = GetStr(a, "id") ?? _config.ActiveHybrid;
+        string id = AgentIdOf(a);
+        if (id.Length == 0) id = _config.ActiveHybrid;
         var h = _config.HybridById(id);
         if (h == null) { Toast("先选一个混合 Agent 再测。", "warn"); return; }
         bool deep = GetBool(a, "deep");

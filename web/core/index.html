@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>deepsleep 内核版网页</title>
 <link rel="stylesheet" href="../../ui/style.css">
+<link rel="stylesheet" href="../../ui/theme.css">
 </head>
-<body class="light">
+<body>
 <div id="app">
 
   <!-- 自绘标题栏（36px）之上是客户端区域，这里画 macOS 顶部工具条 -->
@@ -74,6 +75,12 @@
 <div id="toasts"></div>
 <div id="modalRoot"></div>
 <script src="core-bridge.js"></script>
+<!-- 跟桌面版一样的加载顺序：i18n（T）/ 图标表 / 品牌表 / 移动端适配 都必须在 app.js 之前，
+     少一个 app.js 一跑就 ReferenceError，事件处理整条链断掉（点哪都没反应）。 -->
+<script src="../../ui/i18n.js"></script>
+<script src="../../ui/logos.js"></script>
+<script src="../../ui/brands.js"></script>
+<script src="../../ui/mobile.js"></script>
 <script src="../../ui/app.js"></script>
 </body>
 </html>

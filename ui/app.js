@@ -48,7 +48,10 @@ function call(cmd, args) {
   return new Promise(res => {
     const id = ++seq;
     waiting.set(id, res);
-    host(Object.assign({ id, cmd }, args || {}));
+    // 参数先铺开、信封的 id/cmd 后写：以前是 Object.assign({id, cmd}, args)，
+    // 谁传了同名的 id（混合 Agent 的 agentId 原来就叫 id）就会把请求号顶掉 ——
+    // 内核回包 id 对不上，Promise 永远不 resolve，界面表现就是「点了没反应」。
+    host(Object.assign({}, args || {}, { id, cmd }));
   });
 }
 
@@ -3318,7 +3321,7 @@ function buildHybridPane(pane, s) {
     c.className = 'hcard' + (a.id === activeId ? ' on' : '');
     c.innerHTML =
       '<div class="hline"><b>' + esc(a.name) + '</b>' +
-        (a.builtIn ? '<span class="tag">默认</span>' : '') +
+        (a.builtIn ? '<span class="tag">内置</span>' : '') +
         (a.id === activeId ? '<span class="tag on">使用中</span>' : '') +
         (a.advCount ? '<span class="tag">' + a.advCount + ' 个独立接口</span>' : '') +
         '<span class="hint">' + (a.slots || 0) + '/6 槽位</span></div>' +
@@ -3332,18 +3335,18 @@ function buildHybridPane(pane, s) {
 
     const row = document.createElement('div');
     row.className = 'hbtns';
-    if (a.id !== activeId) row.appendChild(mkBtn('使用它', () => call('hybridSelect', { id: a.id }), true));
+    if (a.id !== activeId) row.appendChild(mkBtn('使用它', () => call('hybridSelect', { agentId: a.id }), true));
     row.appendChild(mkBtn('测试', () => {
       S.hybridTest = { id: a.id, pending: true };
       rp();
-      call('hybridTest', { id: a.id, deep: true });
+      call('hybridTest', { agentId: a.id, deep: true });
     }));
     if (!a.builtIn) {
       row.appendChild(mkBtn('编辑', () => { hybridEdit = a; rp(); }));
       row.appendChild(mkBtn('删除', () => {
         if (!confirm('删除混合 Agent「' + a.name + '」？')) return;
         if (hybridEdit && hybridEdit.id === a.id) hybridEdit = null;
-        call('hybridDelete', { id: a.id });
+        call('hybridDelete', { agentId: a.id });
       }));
     }
     c.appendChild(row);

@@ -16,7 +16,9 @@ public static partial class CoreServer
         {
             using var doc = JsonDocument.Parse(json);
             cmd = doc.RootElement.TryGetProperty("cmd", out var c) ? c.GetString() ?? "" : "";
-            id = doc.RootElement.TryGetProperty("id", out var i) && i.TryGetInt32(out int n) ? n : 0;
+            // 类型先判定：TryGetInt32 遇到字符串会抛，而不是返回 false
+            id = doc.RootElement.TryGetProperty("id", out var i) && i.ValueKind == JsonValueKind.Number
+                 && i.TryGetInt32(out int n) ? n : 0;
             url = doc.RootElement.TryGetProperty("url", out var u) ? u.GetString() : null;
         }
         catch { }
