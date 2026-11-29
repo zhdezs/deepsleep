@@ -184,9 +184,9 @@ public sealed partial class Kernel
                 {
                     _config.OllamaUrl = found;
                     _config.Save();
-                    _engine.ApplyConfig(_config);
+                    _engine.ApplyConfig(EffectiveCfg);
                     _agent.ApplyConfig(RouterCfg);
-                    _clusterAgent.ApplyConfig(_config);
+                    _clusterAgent.ApplyConfig(EffectiveCfg);
                     _llmOnline = await _engine.PingLlmAsync().ConfigureAwait(false);
                 }
             }

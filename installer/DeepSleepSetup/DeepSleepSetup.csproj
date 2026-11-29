@@ -1,30 +1,39 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <!--
+      为什么是 net48 而不是 net10:
+        以前的安装器把 75MB 载荷内嵌进自己，exe 137MB —— 每次发版都要重新传一遍大文件，
+        Gitee 单附件 100MB 上限还得切开 + 配个合并器。
+        改成「下载器」后最要紧的是它自己得**小到用户随便下**，而且**不能要求用户先装运行时**。
+        · net10 自包含 → 100MB+，等于白做
+        · net10 框架依赖 → 用户得先装 .NET 10 Desktop Runtime（主程序明明是自包含的，体验倒退）
+        · net48          → Win10 1903+ / Win11 全部内置 .NET Framework 4.8，零依赖白嫖，
+                           产物只有几百 KB，WPF 界面跟原来一模一样
+      所以别再改成 net10。真要动，先想清楚运行时从哪来。
+    -->
+    <TargetFramework>net48</TargetFramework>
     <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Platforms>x64</Platforms>
-    <PlatformTarget>x64</PlatformTarget>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <SelfContained>true</SelfContained>
-    <PublishSingleFile>true</PublishSingleFile>
-    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <ImplicitUsings>disable</ImplicitUsings>
     <AssemblyName>deepsleep-Setup</AssemblyName>
+    <RootNamespace>DeepSleepSetup</RootNamespace>
     <ApplicationIcon>deepsleep.ico</ApplicationIcon>
     <AssemblyTitle>deepsleep AI 助手 安装程序</AssemblyTitle>
     <Product>deepsleep AI 助手</Product>
-    <!-- 版本号统一由 ..\..\src\Directory.Build.props 提供（外壳/内核/安装器同一个源）。
-         安装器不在 src\ 下面，MSBuild 不会自动 import 那份 Directory.Build.props，
-         所以这里**显式 Import**。
-         ⚠ 别再改回 XmlPeek + Target 那种写法：属性求值发生在所有 Target 之前，
-         `<Version>$(DeepSleepVersion)</Version>` 早就按空值算成 1.0.0.0 了 ——
-         结果安装器界面和注册表 DisplayVersion 一直显示 1.0.0（踩过）。 -->
+    <Company>deepsleep</Company>
+    <Platforms>AnyCPU</Platforms>
+    <Prefer32Bit>false</Prefer32Bit>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- net48 的引用程序集没有可空标注，开着 Nullable 会刷一堆无关警告，压掉 -->
+    <NoWarn>$(NoWarn);CS8632</NoWarn>
     <SatelliteResourceLanguages>en;zh-Hans</SatelliteResourceLanguages>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
+  <!-- 版本号统一由 ..\..\src\Directory.Build.props 提供（外壳/内核/安装器同一个源）。 -->
   <Import Project="$(MSBuildThisFileDirectory)..\..\src\Directory.Build.props"
           Condition="Exists('$(MSBuildThisFileDirectory)..\..\src\Directory.Build.props')" />
 
@@ -34,12 +43,17 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="..\payload.zip">
-      <LogicalName>payload.zip</LogicalName>
-    </EmbeddedResource>
+    <!-- net48 默认不带这些引用，SDK 风格工程要显式加 -->
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+    <Reference Include="System.Security" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Version)' != ''">
     <AssemblyMetadata Include="DeepSleepVersion" Value="$(Version)" />
   </ItemGroup>
+
+  <!-- 注意：这里**不再**内嵌 payload.zip。载荷改成运行时从官方仓库下载，
+       见 Downloader.cs / ReleaseFeed.cs。谁把 payload 加回来，exe 就又变回 137MB。 -->
 </Project>

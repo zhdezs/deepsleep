@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace TrollWrangler;
@@ -39,6 +41,14 @@ public sealed class AppConfig
     public string CounterModel { get; set; } = "glm-4-flash-250414";
     public bool UseOllama { get; set; } = false;
     public string Theme { get; set; } = "light";
+    /// <summary>
+    /// 语言：<c>zh</c>（默认）/ <c>en</c>。
+    /// 它同时决定两件事：界面文案（ui/i18n.js 读它），以及模型收到的系统提示词语言
+    /// （Agent.BuildModePrompt）。两者必须一致 —— 界面是英文、提示词还是中文的话，
+    /// 模型会坚持用中文回答，用户看到的仍是中文。
+    /// 空值按 zh 处理，老配置文件（没有这个字段）不受影响。
+    /// </summary>
+    public string Language { get; set; } = "zh";
     /// <summary>OTA 更新源：owner/repo（GitHub / Gitee 同名仓库）或 update.json 直链。</summary>
     public string UpdateUrl { get; set; } = "zhdezs/deepsleep";
     /// <summary>启动时自动检查更新。</summary>
@@ -104,6 +114,45 @@ public sealed class AppConfig
     /// <summary>按供应商保存的 API 配置档案：key = 该供应商的「API 地址」。 用来解决「换了供应商就得把地址/模型/Key 全部重填一遍，想换回去又忘了上次填的啥」。</summary>
     public Dictionary<string, ApiProfile> ApiProfiles { get; set; } = new();
 
+    // ---- 混合 Agent ------------------------------------------------------
+    // 一套档案配齐对话 / 看图 / 画图 / 生视频 / 听音频 / 看视频六个模型，共用一个会话历史。
+    // 注意：内置的「默认」Agent 不在这个列表里（它是虚拟的，随网关令牌生成），
+    // 列表里只存用户自己配的那些，避免升级时把内置那条写进配置文件。
+    public List<HybridAgent> HybridAgents { get; set; } = new();
+
+    /// <summary>当前选中的混合 Agent id（空 = 没在用混合 Agent，还是老的单模型模式）。</summary>
+    public string ActiveHybrid { get; set; } = "";
+
+    /// <summary>官方网关按账号签发的访问令牌（内置「默认」Agent 用它，不是上游 Key）。</summary>
+    public string GatewayToken { get; set; } = "";
+
+    /// <summary>官方网关绑定的账号标识（微信 openid / 设备号），只用于界面显示。</summary>
+    public string GatewayAccount { get; set; } = "";
+
+    /// <summary>最后一次成功同步设置的时间（ISO 8601，云端给的时间戳），仅用于界面显示「上次同步」。</summary>
+    public string SyncAt { get; set; } = "";
+
+    /// <summary>
+    /// 云端同步用的盐（base64，公开值）。它和密文一起上传、一起下发 ——
+    /// 盐公开不影响安全，没有密码照样解不开；换台电脑要靠它派生同一把同步密钥。
+    /// </summary>
+    public string SyncSalt { get; set; } = "";
+
+    /// <summary>
+    /// 当前令牌是不是「登录账号」的（false = 匿名设备令牌）。
+    /// 设备令牌每台机器都不一样，拿它去同步设置没有意义，所以同步功能只认登录态。
+    /// </summary>
+    public bool GatewayLoggedIn { get; set; } = false;
+
+    /// <summary>音频识别（chat/completions 的 input_audio）。</summary>
+    public string AudioApiUrl { get; set; } = "";
+    public string AudioApiKey { get; set; } = "";
+    public string AudioModel { get; set; } = "";
+    /// <summary>视频识别（video_url；不支持时降级成抽帧 + 看图模型）。</summary>
+    public string VideoUnderstandApiUrl { get; set; } = "";
+    public string VideoUnderstandApiKey { get; set; } = "";
+    public string VideoUnderstandModel { get; set; } = "";
+
     /// <summary>单个供应商的配置快照。</summary>
     public sealed class ApiProfile
     {
@@ -124,7 +173,31 @@ public sealed class AppConfig
 
     private string _path = "";
 
+    [JsonIgnore]
     public string ConfigPath => _path;
+
+    /// <summary>
+    /// 读到过明文密钥（老版本写下的配置）。启动后要立刻 <see cref="Save"/> 一次把它们封存掉，
+    /// 不然明文会一直留在磁盘上。
+    /// </summary>
+    [JsonIgnore]
+    public bool HadPlaintextSecrets { get; private set; }
+
+    /// <summary>有密钥解不开：配置文件来自别的电脑 / 别的 Windows 账户，只能重新填。</summary>
+    [JsonIgnore]
+    public bool KeyUnreadable { get; private set; }
+
+    /// <summary>
+    /// 哪些字段算密钥。判据故意宽一点（任何以 apikey 结尾的、网关令牌、槽位的 key），
+    /// 以后加新供应商不会因为忘了登记就漏成明文。
+    /// </summary>
+    private static bool IsSecretName(string name)
+    {
+        string n = name.ToLowerInvariant();
+        return n.EndsWith("apikey", StringComparison.Ordinal)
+               || n == "gatewaytoken"
+               || n == "key";
+    }
 
     /// <summary>拿一份「接口指向某绑定」的配置副本：Router / Worker 各自指定模型时用。</summary>
     public AppConfig WithBinding(ModelBinding? b)
@@ -143,6 +216,78 @@ public sealed class AppConfig
         return c;
     }
 
+    /// <summary>
+    /// 拿一份「六个槽位都指向某个混合 Agent」的配置副本。
+    ///
+    /// 这是混合 Agent 的全部实现：不改 Agent 主循环，只把地址 / Key / 模型换掉。
+    /// 因此主模型、看图、画图、听音频本来就在同一条会话历史里 —— 上下文共享是免费的，
+    /// 而不是靠「把上一步的输出手抄给下一步」。
+    /// </summary>
+    public AppConfig WithHybrid(HybridAgent? h)
+    {
+        if (h == null || !h.Configured) return this;
+        var c = (AppConfig)MemberwiseClone();
+        string key = (h.ApiKey ?? "").Trim();
+
+        // 每个槽位都可能自己带「地址 + Key」（高级选项里填的）；留空就沿用 Agent 级的。
+        // 这样同一份档案里，对话走网关、画图走别家、看视频再走第三家，都能配得下。
+        string chat = h.UrlOf(h.ChatAdv, HybridAgent.TailChatOf);
+        string chatKey = h.KeyOf(h.ChatAdv);
+
+        c.ApiUrl = chat;
+        c.ApiKey = chatKey;
+        c.ApiModel = h.ChatModel.Trim();
+        if (!string.IsNullOrWhiteSpace(h.ChatAdv?.Format)) c.ApiFormat = h.ChatAdv.Format.Trim();
+        else if (!string.IsNullOrWhiteSpace(h.ApiFormat)) c.ApiFormat = h.ApiFormat.Trim();
+
+        // 主模型能吃图就直接内联图片：少一次转发，也少一次「图片描述失真」
+        c.MultimodalMain = true;
+
+        // 没单独指定看图模型 = 主模型自己看
+        bool ownVision = !string.IsNullOrWhiteSpace(h.VisionModel);
+        c.VisionApiUrl = h.UrlOf(h.VisionAdv, HybridAgent.TailChatOf);
+        c.VisionApiKey = h.KeyOf(h.VisionAdv);
+        c.VisionModel = ownVision ? h.VisionModel.Trim() : h.ChatModel.Trim();
+
+        c.ImageApiUrl = h.UrlOf(h.ImageAdv, HybridAgent.TailImageOf);
+        c.ImageApiKey = h.KeyOf(h.ImageAdv);
+        c.ImageModel = h.ImageModel.Trim();
+
+        // 视频生成留空 = 这个 Agent 不提供这项能力（工具会直接说明，而不是发个空模型名出去）
+        c.VideoApiUrl = h.UrlOf(h.VideoAdv, HybridAgent.TailVideoOf);
+        c.VideoApiKey = h.KeyOf(h.VideoAdv);
+        c.VideoModel = h.VideoModel.Trim();
+        c.VideoPollUrl = "";   // 交给 VideoGenClient 按协议推导
+
+        c.AudioApiUrl = h.UrlOf(h.AudioAdv, HybridAgent.TailChatOf);
+        c.AudioApiKey = h.KeyOf(h.AudioAdv);
+        c.AudioModel = h.AudioModel.Trim();
+
+        c.VideoUnderstandApiUrl = h.UrlOf(h.VideoUnderstandAdv, HybridAgent.TailChatOf);
+        c.VideoUnderstandApiKey = h.KeyOf(h.VideoUnderstandAdv);
+        c.VideoUnderstandModel = h.VideoUnderstandModel.Trim();
+
+        // 混了别家的 Key 就别再往智谱的免费 Key 上回落了 —— 会把请求发错门
+        if (key.Length > 0 || chatKey.Length > 0 || h.AdvCount > 0) c.UseFreeKey = false;
+
+        c.ActiveHybrid = h.Id;
+        return c;
+    }
+
+    /// <summary>按 id 找混合 Agent：先查内置「默认」，再查用户列表。</summary>
+    public HybridAgent? HybridById(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return null;
+        if (HybridDefaults.IsDefaultId(id)) return HybridDefaults.Default(GatewayToken);
+        return HybridAgents.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>当前生效的混合 Agent（没选或找不到返回 null）。</summary>
+    public HybridAgent? ActiveHybridAgent => HybridById(ActiveHybrid);
+
+    /// <summary>界面/取消时用：切成单模型模式。</summary>
+    public void ClearHybrid() => ActiveHybrid = "";
+
     public static AppConfig Load(string dir)
     {
         var cfg = new AppConfig();
@@ -155,9 +300,15 @@ public sealed class AppConfig
             {
                 try { File.Copy(cfg._path + ".bak", cfg._path, true); } catch { }
             }
+            SecretBox.Configure(dir);
             if (File.Exists(cfg._path))
             {
                 string json = File.ReadAllText(cfg._path);
+
+                // 密钥在磁盘上是密文。这里先整体解封：解出来的明文只活在这个对象里，
+                // 下次 Save 会重新封上。老版本留下的明文也走这条路（记为「需要迁移」）。
+                json = UnsealDocument(json, cfg);
+
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
                 // 兼容旧字段名 deepseek_api_key（历史版本）与新字段 ApiKey
@@ -251,6 +402,32 @@ public sealed class AppConfig
                         }
                     }
                 }
+                // 混合 Agent：列表 + 当前选中 + 网关令牌
+                if (root.TryGetProperty("hybridAgents", out var has) || root.TryGetProperty("HybridAgents", out has))
+                {
+                    if (has.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var one in has.EnumerateArray())
+                        {
+                            var h = ReadHybrid(one);
+                            if (h != null && h.Id.Trim().Length > 0) cfg.HybridAgents.Add(h);
+                        }
+                    }
+                }
+                if ((v = GetStr(root, "activeHybrid", "ActiveHybrid")) != null) cfg.ActiveHybrid = v;
+                if ((v = GetStr(root, "gatewayToken", "GatewayToken")) != null) cfg.GatewayToken = v;
+                if ((v = GetStr(root, "gatewayAccount", "GatewayAccount")) != null) cfg.GatewayAccount = v;
+                if ((v = GetStr(root, "syncAt", "SyncAt")) != null) cfg.SyncAt = v;
+                if ((v = GetStr(root, "syncSalt", "SyncSalt")) != null) cfg.SyncSalt = v;
+                if ((root.TryGetProperty("gatewayLoggedIn", out var gli) || root.TryGetProperty("GatewayLoggedIn", out gli)))
+                    if (gli.ValueKind == System.Text.Json.JsonValueKind.True || gli.ValueKind == System.Text.Json.JsonValueKind.False)
+                        cfg.GatewayLoggedIn = gli.GetBoolean();
+                if ((v = GetStr(root, "audioApiUrl", "AudioApiUrl")) != null) cfg.AudioApiUrl = v;
+                if ((v = GetStr(root, "audioApiKey", "AudioApiKey")) != null) cfg.AudioApiKey = v;
+                if ((v = GetStr(root, "audioModel", "AudioModel")) != null) cfg.AudioModel = v;
+                if ((v = GetStr(root, "videoUnderstandApiUrl", "VideoUnderstandApiUrl")) != null) cfg.VideoUnderstandApiUrl = v;
+                if ((v = GetStr(root, "videoUnderstandApiKey", "VideoUnderstandApiKey")) != null) cfg.VideoUnderstandApiKey = v;
+                if ((v = GetStr(root, "videoUnderstandModel", "VideoUnderstandModel")) != null) cfg.VideoUnderstandModel = v;
             }
         }
         catch
@@ -274,6 +451,74 @@ public sealed class AppConfig
         return b;
     }
 
+    /// <summary>读一个混合 Agent 对象；类型不对返回 null。</summary>
+    public static HybridAgent? ReadHybrid(JsonElement el)
+    {
+        if (el.ValueKind != JsonValueKind.Object) return null;
+        return new HybridAgent
+        {
+            Id = GetStr(el, "id", "Id") ?? "",
+            Name = GetStr(el, "name", "Name") ?? "",
+            ApiUrl = GetStr(el, "apiUrl", "ApiUrl") ?? "",
+            ApiKey = GetStr(el, "apiKey", "ApiKey") ?? "",
+            ApiFormat = GetStr(el, "apiFormat", "ApiFormat") ?? "openai",
+            ChatModel = GetStr(el, "chatModel", "ChatModel") ?? "",
+            VisionModel = GetStr(el, "visionModel", "VisionModel") ?? "",
+            ImageModel = GetStr(el, "imageModel", "ImageModel") ?? "",
+            VideoModel = GetStr(el, "videoModel", "VideoModel") ?? "",
+            AudioModel = GetStr(el, "audioModel", "AudioModel") ?? "",
+            VideoUnderstandModel = GetStr(el, "videoUnderstandModel", "VideoUnderstandModel") ?? "",
+            ChatAdv = ReadSlotApiAny(el, "chatModel", "ChatAdv"),
+            VisionAdv = ReadSlotApiAny(el, "visionModel", "VisionAdv"),
+            ImageAdv = ReadSlotApiAny(el, "imageModel", "ImageAdv"),
+            VideoAdv = ReadSlotApiAny(el, "videoModel", "VideoAdv"),
+            AudioAdv = ReadSlotApiAny(el, "audioModel", "AudioAdv"),
+            VideoUnderstandAdv = ReadSlotApiAny(el, "videoUnderstandModel", "VideoUnderstandAdv"),
+            BuiltIn = (el.TryGetProperty("builtIn", out var bi) || el.TryGetProperty("BuiltIn", out bi)) &&
+                      bi.ValueKind == JsonValueKind.True,
+            Updated = GetStr(el, "updated", "Updated") ?? "",
+        };
+    }
+
+    /// <summary>
+    /// 读槽位高级选项，两种落盘形态都认：
+    /// 嵌套的 <c>adv:{"imageModel":{…}}</c>（前端提交、手写配置的样子），
+    /// 以及序列化时的独立属性 <c>ImageAdv:{…}</c>（程序自己保存出来的样子）。
+    /// 只认一种的话，界面上填的独立接口保存后就再也读不回来。
+    /// </summary>
+    public static HybridAgent.HybridSlotApi ReadSlotApiAny(JsonElement el, string slotKey, string propName)
+    {
+        var api = ReadSlotApi(el, slotKey);
+        if (api.Any) return api;
+
+        string camel = char.ToLowerInvariant(propName[0]) + propName[1..];
+        if (!el.TryGetProperty(propName, out var s) && !el.TryGetProperty(camel, out s)) return api;
+        if (s.ValueKind != JsonValueKind.Object) return api;
+
+        api.Url = (GetStr(s, "url", "Url") ?? "").Trim();
+        api.Key = (GetStr(s, "key", "Key") ?? "").Trim();
+        api.Format = (GetStr(s, "format", "Format") ?? "").Trim();
+        return api;
+    }
+
+    /// <summary>读某个槽位的高级选项：{"adv":{"chatModel":{"url":…,"key":…,"format":…}}}。</summary>
+    public static HybridAgent.HybridSlotApi ReadSlotApi(JsonElement el, string slotKey)
+    {
+        var api = new HybridAgent.HybridSlotApi();
+        if (!el.TryGetProperty("adv", out var adv) && !el.TryGetProperty("Adv", out adv)) return api;
+        if (adv.ValueKind != JsonValueKind.Object) return api;
+        // 落盘时属性名是 PascalCase（ImageModel），手写配置里是 camelCase（imageModel）
+        string pascal = char.ToUpperInvariant(slotKey[0]) + slotKey[1..];
+        if (!adv.TryGetProperty(slotKey, out var s) && !adv.TryGetProperty(pascal, out s)) return api;
+        if (s.ValueKind != JsonValueKind.Object) return api;
+        api.Url = (GetStr(s, "url", "Url") ?? "").Trim();
+        api.Key = (GetStr(s, "key", "Key") ?? "").Trim();
+        api.Format = (GetStr(s, "format", "Format") ?? "").Trim();
+        api.Clear = (s.TryGetProperty("clear", out var clr) || s.TryGetProperty("Clear", out clr)) &&
+                    clr.ValueKind == JsonValueKind.True;
+        return api;
+    }
+
     /// <summary>按候选字段名查找字符串，找不到返回 null（保留调用方默认值）。</summary>
     private static string? GetStr(JsonElement root, params string[] names)
     {
@@ -285,17 +530,246 @@ public sealed class AppConfig
         return null;
     }
 
+    /// <summary>
+    /// 生成要同步到云端的那份设置。
+    ///
+    /// 剔除五类东西：
+    /// - 所有 API Key / 令牌：密钥不出这台机器。服务器上存的既不是明文，也不是它解得开的密文；
+    ///   换电脑后 Key 需要重填，其它设置照常跟过来；
+    /// - GatewayToken / GatewayAccount：这是「这台设备」的登录令牌，同步过去会把另一台
+    ///   机器顶成同一个身份，还可能让新机器拿着旧机器的令牌；
+    /// - SyncAt：本机的同步记录，不是设置；
+    /// - PetX / PetY：桌宠的屏幕坐标，换一台分辨率不同的电脑只会跑到屏幕外。
+    /// </summary>
+    public string ToSyncJson()
+    {
+        var node = JsonSerializer.SerializeToNode(this, JsonOpts) as JsonObject ?? new JsonObject();
+        foreach (var k in new[] { "GatewayToken", "GatewayAccount", "SyncAt", "PetX", "PetY" })
+            node.Remove(k);
+
+        // 密钥一个都不上传：服务器上既没有明文，也没有「服务器能解开的密文」。
+        // 换电脑时密钥要重填，这是刻意的取舍 —— 见 CarrySecretsTo 的说明。
+        StripSecrets(node);
+        return node.ToJsonString();
+    }
+
+    /// <summary>
+    /// 从云端下发的 JSON 还原一份配置（不写本地文件，调用方拿到对象后自己决定怎么用）。
+    ///
+    /// 实现上是把 JSON 落到临时目录再走一遍 <see cref="Load"/>：Load 里那套「大小写兼容 /
+    /// 旧字段名兼容 / 类型兜底」的解析逻辑写得很长，复用它比自己再写一份反序列化安全得多。
+    /// </summary>
+    public static AppConfig LoadFromJson(string json, string dir)
+    {
+        string tmp = Path.Combine(Path.GetTempPath(), "ds-sync-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(tmp);
+            File.WriteAllText(Path.Combine(tmp, "config.json"), json);
+            var cfg = Load(tmp);
+            cfg._path = Path.Combine(dir, "config.json");
+            return cfg;
+        }
+        catch { return Load(dir); }
+        finally
+        {
+            try { Directory.Delete(tmp, true); } catch { }
+        }
+    }
+
     public void Save()
     {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
             string json = JsonSerializer.Serialize(this, JsonOpts);
+            // 落盘前把所有密钥换成密文：磁盘上不留明文，也不能靠「复制 config.json」搬走 Key
+            json = SealDocument(json);
             File.WriteAllText(_path, json);
         }
         catch
         {
             // 忽略写失败
         }
+    }
+
+    // ------------------------------------------------------------ 密钥封存 ----
+
+    /// <summary>遍历 JSON 里所有字符串字段，命中密钥名的交给回调处理。</summary>
+    private static void WalkSecrets(JsonNode? node, Action<JsonObject, string, string> onSecret)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var kv in obj.ToList())
+                {
+                    if (kv.Value is JsonValue v && v.TryGetValue<string>(out var s))
+                    {
+                        if (IsSecretName(kv.Key) && s.Length > 0) onSecret(obj, kv.Key, s);
+                    }
+                    else WalkSecrets(kv.Value, onSecret);
+                }
+                break;
+            case JsonArray arr:
+                foreach (var item in arr) WalkSecrets(item, onSecret);
+                break;
+        }
+    }
+
+    /// <summary>把磁盘上的密文换回明文（内存里用）。返回可继续解析的 JSON 文本。</summary>
+    private static string UnsealDocument(string json, AppConfig cfg)
+    {
+        JsonNode? node;
+        try { node = JsonNode.Parse(json); } catch { return json; }
+        if (node == null) return json;
+
+        bool plain = false, failed = false;
+        WalkSecrets(node, (obj, key, val) =>
+        {
+            if (SecretBox.IsSealed(val))
+            {
+                if (SecretBox.TryOpen(val, out var opened)) obj[key] = opened;
+                else { failed = true; obj[key] = ""; }
+            }
+            else plain = true;   // 老版本遗留的明文
+        });
+
+        cfg.HadPlaintextSecrets = plain;
+        cfg.KeyUnreadable = failed;
+        return node.ToJsonString();
+    }
+
+    /// <summary>落盘前的封存。已经是密文的不重复加密（否则每次保存都套一层，越套越深）。</summary>
+    private static string SealDocument(string json)
+    {
+        JsonNode? node;
+        try { node = JsonNode.Parse(json); } catch { return json; }
+        if (node == null) return json;
+
+        WalkSecrets(node, (obj, key, val) =>
+        {
+            if (SecretBox.IsSealed(val)) return;
+            obj[key] = SecretBox.Seal(val);
+        });
+
+        return node.ToJsonString(new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        });
+    }
+
+    /// <summary>
+    /// 抽出「只含密钥」的一份 JSON（保持原结构，方便解回来后按同样的路径塞回去）。
+    /// 同步时把它整体加密，服务器拿到的只是一段密文。
+    /// </summary>
+    public string ExtractSecretsJson()
+    {
+        var src = JsonSerializer.SerializeToNode(this, JsonOpts);
+        var pruned = PruneSecrets(src);
+        return pruned?.ToJsonString() ?? "{}";
+    }
+
+    private static JsonNode? PruneSecrets(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                var keep = new JsonObject();
+                bool hasSecret = false;
+                foreach (var kv in obj)
+                {
+                    if (kv.Value is JsonValue v && v.TryGetValue<string>(out var sv))
+                    {
+                        if (IsSecretName(kv.Key) && sv.Length > 0) { keep[kv.Key] = sv; hasSecret = true; }
+                        continue;
+                    }
+                    var child = PruneSecrets(kv.Value);
+                    if (child is JsonObject co && co.Count > 0) { keep[kv.Key] = co; hasSecret = true; }
+                    else if (child is JsonArray ca && ca.Count > 0) { keep[kv.Key] = ca; hasSecret = true; }
+                }
+                // 混合 Agent / 供应商是靠 id 对应回去的：只留 Key 不留 id，解回来就对不上号
+                if (hasSecret && obj.TryGetPropertyValue("Id", out var idv) && idv is JsonValue idval)
+                    keep["Id"] = idval.DeepClone();
+                else if (hasSecret && obj.TryGetPropertyValue("id", out var idv2) && idv2 is JsonValue idval2)
+                    keep["id"] = idval2.DeepClone();
+                return keep;
+            case JsonArray arr:
+                var list = new JsonArray();
+                foreach (var item in arr)
+                {
+                    var c = PruneSecrets(item);
+                    if (c is JsonObject co2 && co2.Count > 0) list.Add(co2);
+                }
+                return list;
+        }
+        return null;
+    }
+
+    /// <summary>从 JSON 里彻底删掉密钥字段（同步用的那份绝不能带 Key 出去）。</summary>
+    private static void StripSecrets(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var key in obj.Select(kv => kv.Key).ToList())
+                {
+                    if (IsSecretName(key)) { obj.Remove(key); continue; }
+                    StripSecrets(obj[key]);
+                }
+                break;
+            case JsonArray arr:
+                foreach (var item in arr) StripSecrets(item);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 把本机的密钥补进「从云端还原的配置」里。
+    ///
+    /// 云端那份从来不带 Key（<see cref="ToSyncJson"/> 同步前就删干净了），所以还原设置时
+    /// 密钥一律以本机为准 —— 否则「从云端恢复」会把另一台机器上本就没有的 Key 覆盖成本机空值。
+    /// </summary>
+    public void CarrySecretsTo(AppConfig dst)
+    {
+        if (ReferenceEquals(dst, this)) return;
+
+        dst.ApiKey = ApiKey;
+        dst.ImageApiKey = ImageApiKey;
+        dst.VisionApiKey = VisionApiKey;
+        dst.VideoApiKey = VideoApiKey;
+        dst.AudioApiKey = AudioApiKey;
+        dst.VideoUnderstandApiKey = VideoUnderstandApiKey;
+        dst.CounterApiKey = CounterApiKey;
+
+        if (Router?.ApiKey.Length > 0) dst.Router.ApiKey = Router.ApiKey;
+        if (Worker?.ApiKey.Length > 0) dst.Worker.ApiKey = Worker.ApiKey;
+
+        foreach (var kv in ApiProfiles)
+        {
+            if (dst.ApiProfiles.TryGetValue(kv.Key, out var p) && kv.Value.ApiKey.Length > 0)
+                p.ApiKey = kv.Value.ApiKey;
+        }
+
+        foreach (var h in HybridAgents)
+        {
+            var t = dst.HybridAgents.FirstOrDefault(x =>
+                string.Equals(x.Id, h.Id, StringComparison.OrdinalIgnoreCase));
+            if (t == null) continue;
+
+            if (h.ApiKey.Length > 0) t.ApiKey = h.ApiKey;
+            CopySlotKey(h.ChatAdv, t.ChatAdv);
+            CopySlotKey(h.VisionAdv, t.VisionAdv);
+            CopySlotKey(h.ImageAdv, t.ImageAdv);
+            CopySlotKey(h.VideoAdv, t.VideoAdv);
+            CopySlotKey(h.AudioAdv, t.AudioAdv);
+            CopySlotKey(h.VideoUnderstandAdv, t.VideoUnderstandAdv);
+        }
+    }
+
+    private static void CopySlotKey(HybridAgent.HybridSlotApi? from, HybridAgent.HybridSlotApi? to)
+    {
+        if (from == null || to == null) return;
+        if (from.Key.Length > 0) to.Key = from.Key;
     }
 }

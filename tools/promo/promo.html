@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>deepsleep 4.0</title>
+<style>
+  :root{
+    --ink:#0a0e17; --sub:#5a6679; --blue:#0a84ff; --violet:#5b5bd6;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#eef1f6;overflow:hidden}
+  body{
+    font-family:"Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  }
+  #stage{
+    position:relative;width:1920px;height:1080px;overflow:hidden;
+    background:
+      radial-gradient(1100px 650px at 20% 4%, #ffffff, rgba(255,255,255,0) 62%),
+      radial-gradient(900px 600px at 84% 92%, rgba(255,255,255,.9), rgba(255,255,255,0) 60%),
+      linear-gradient(162deg,#ffffff 0%,#f8fafd 42%,#eef3fa 100%);
+  }
+
+  /* ---------- 柔光 ---------- */
+  .glow{position:absolute;border-radius:50%;pointer-events:none;will-change:transform,opacity}
+  #glow1{width:1320px;height:1320px;left:50%;top:52%;margin:-660px 0 0 -660px;
+    background:radial-gradient(circle at 50% 50%,
+      rgba(10,132,255,.26) 0%, rgba(92,96,220,.13) 40%, rgba(255,255,255,0) 66%);}
+  #glow2{width:880px;height:880px;left:6%;top:62%;margin:-440px 0 0 -440px;
+    background:radial-gradient(circle at 50% 50%,
+      rgba(124,92,255,.20) 0%, rgba(124,92,255,.06) 44%, rgba(255,255,255,0) 68%);}
+  #glow3{width:760px;height:760px;right:2%;top:2%;margin:0 -380px 0 0;
+    background:radial-gradient(circle at 50% 50%,
+      rgba(0,180,255,.18) 0%, rgba(0,180,255,.05) 46%, rgba(255,255,255,0) 70%);}
+
+  #scene{position:absolute;inset:0;perspective:1900px;perspective-origin:50% 46%;
+    transform-style:preserve-3d}
+  .layer{position:absolute;inset:0;transform-style:preserve-3d;will-change:transform,opacity}
+
+  /* ---------- 品牌区 ---------- */
+  #brand{display:flex;flex-direction:column;align-items:center;justify-content:center;
+    position:absolute;inset:0;transform-style:preserve-3d;will-change:transform,opacity}
+  #logoWrap{width:150px;height:150px;position:relative;will-change:transform,opacity}
+  #logoImg{width:150px;height:150px;object-fit:contain;
+    filter:drop-shadow(0 26px 44px rgba(10,60,140,.32))}
+  #wordmark{display:flex;margin-top:30px;font-size:96px;font-weight:600;letter-spacing:-3px;
+    color:var(--ink);will-change:transform}
+  #wordmark span{display:inline-block;will-change:transform,opacity}
+  #tagline{margin-top:16px;font-size:33px;font-weight:400;color:var(--sub);letter-spacing:.5px;
+    will-change:transform,opacity}
+  #tagline b{color:var(--blue);font-weight:600}
+
+  /* ---------- 玻璃卡通用 ---------- */
+  .glass{
+    position:absolute;border-radius:26px;
+    background:linear-gradient(150deg, rgba(255,255,255,.86), rgba(255,255,255,.66));
+    border:1px solid rgba(255,255,255,.95);
+    box-shadow:
+      0 60px 120px -40px rgba(14,30,60,.42),
+      0 8px 24px -12px rgba(14,30,60,.16),
+      inset 0 1px 0 rgba(255,255,255,1);
+    backdrop-filter:blur(26px) saturate(150%);
+    -webkit-backdrop-filter:blur(26px) saturate(150%);
+    overflow:hidden;will-change:transform,opacity;
+  }
+  .cbar{display:flex;align-items:center;gap:7px;padding:16px 20px 0}
+  .dot{width:9px;height:9px;border-radius:50%;background:#d8dee9}
+  .ctitle{font-size:15px;font-weight:600;color:#1b2333;letter-spacing:.2px}
+
+  /* 小卡 A：对话 */
+  #cardA{width:330px;height:242px;left:50%;top:50%;margin:-121px 0 0 -165px}
+  .bub{border-radius:16px;padding:9px 13px;font-size:12.5px;line-height:1.5}
+  .bub.me{background:var(--blue);color:#fff;margin-left:auto;max-width:78%}
+  .bub.ai{background:rgba(20,30,50,.06);color:#2b3446;max-width:84%}
+
+  /* 小卡 B：模型槽位 */
+  #cardB{width:330px;height:242px;left:50%;top:50%;margin:-121px 0 0 -165px}
+  .grid6{display:grid;grid-template-columns:repeat(3,1fr);gap:9px;padding:14px 18px 18px}
+  .slot{background:rgba(255,255,255,.9);border:1px solid rgba(16,40,80,.07);border-radius:13px;
+    padding:9px 8px;display:flex;flex-direction:column;gap:5px;box-shadow:0 4px 10px -6px rgba(16,40,80,.25)}
+  .slot i{width:20px;height:20px;border-radius:6px;
+    background:linear-gradient(140deg,#0a84ff,#5b5bd6);opacity:.9}
+  .slot b{font-size:10.5px;font-weight:600;color:#2b3446}
+  .slot s{font-size:8.5px;color:#8b95a6;text-decoration:none}
+
+  /* 小卡 C：三端 */
+  #cardC{width:330px;height:242px;left:50%;top:50%;margin:-121px 0 0 -165px}
+  .devices{display:flex;align-items:flex-end;justify-content:center;gap:16px;padding-top:8px}
+  .dev{border:1.5px solid rgba(16,40,80,.16);border-radius:8px;background:rgba(255,255,255,.86);
+    box-shadow:0 10px 20px -14px rgba(16,40,80,.6)}
+  .dev.pc{width:104px;height:70px;border-radius:7px}
+  .dev.ph{width:42px;height:74px;border-radius:9px}
+  .dev.wb{width:78px;height:60px;border-radius:7px}
+  .dev span{display:block;margin:6px;height:5px;border-radius:3px;background:rgba(10,132,255,.22)}
+
+  /* ---------- 主卡：产品界面 ---------- */
+  #hero{width:1140px;height:690px;left:50%;top:50%;margin:-345px 0 0 -570px;
+    border-radius:30px;background:linear-gradient(160deg,#ffffff,#f3f6fc);
+    box-shadow:
+      0 90px 160px -50px rgba(12,28,60,.55),
+      0 20px 50px -24px rgba(12,28,60,.28),
+      inset 0 1px 0 #fff}
+  .app{display:flex;height:100%}
+  .side{width:262px;flex:none;padding:16px 14px;border-right:1px solid rgba(16,40,80,.07);
+    background:linear-gradient(180deg, rgba(245,248,253,.9), rgba(240,244,251,.75))}
+  .brandrow{display:flex;align-items:center;gap:9px;margin-bottom:14px}
+  .brandrow img{width:26px;height:26px;object-fit:contain}
+  .brandrow b{font-size:15px;font-weight:600;color:#111827;letter-spacing:-.2px}
+  .newbtn{margin-left:auto;width:24px;height:24px;border-radius:8px;background:#0a84ff;
+    color:#fff;font-size:15px;line-height:23px;text-align:center;box-shadow:0 6px 14px -6px rgba(10,132,255,.9)}
+  .searchbox{height:30px;border-radius:9px;background:rgba(255,255,255,.9);
+    border:1px solid rgba(16,40,80,.07);font-size:11.5px;color:#93a0b4;
+    display:flex;align-items:center;padding:0 10px;margin-bottom:12px}
+  .conv{padding:9px 10px;border-radius:10px;font-size:12.5px;color:#3c4657;margin-bottom:3px;
+    display:flex;align-items:center;gap:8px}
+  .conv.on{background:rgba(10,132,255,.10);color:#0a5fd0;font-weight:600}
+  .conv em{width:6px;height:6px;border-radius:50%;background:#c5cede;flex:none}
+  .conv.on em{background:#0a84ff}
+
+  .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .topbar{height:52px;display:flex;align-items:center;gap:10px;padding:0 20px;
+    border-bottom:1px solid rgba(16,40,80,.06)}
+  .pill{height:26px;border-radius:13px;padding:0 12px;font-size:11.5px;display:flex;align-items:center;
+    background:rgba(10,132,255,.10);color:#0a5fd0;font-weight:600}
+  .pill.ghost{background:rgba(16,40,80,.05);color:#5a6679;font-weight:500}
+  .topbar .sp{flex:1}
+
+  .chat{flex:1;padding:22px 26px;display:flex;flex-direction:column;gap:14px;overflow:hidden}
+  .msg{display:flex;gap:10px;max-width:86%}
+  .msg.me{align-self:flex-end;flex-direction:row-reverse}
+  .av{width:26px;height:26px;border-radius:9px;flex:none;
+    background:linear-gradient(140deg,#0a84ff,#5b5bd6);box-shadow:0 6px 14px -8px rgba(10,132,255,.9)}
+  .av.me{background:rgba(16,40,80,.10)}
+  .bubble{border-radius:15px;padding:11px 15px;font-size:13.5px;line-height:1.62;color:#20293a;
+    background:rgba(16,40,80,.05)}
+  .bubble.me{background:linear-gradient(140deg,#0a84ff,#2b6cff);color:#fff}
+  .bubble code{font-size:12px;background:rgba(10,132,255,.10);color:#0a5fd0;border-radius:5px;
+    padding:1px 5px;font-family:Consolas,monospace}
+
+  .composer{margin:0 18px 16px;border-radius:16px;background:#fff;
+    border:1px solid rgba(16,40,80,.09);box-shadow:0 12px 26px -18px rgba(16,40,80,.5);padding:12px 14px}
+  .composer .ph{font-size:13px;color:#9aa5b8;margin-bottom:12px}
+  .composer .row{display:flex;align-items:center;gap:9px}
+  .chip{height:24px;border-radius:12px;padding:0 11px;font-size:11px;display:flex;align-items:center;
+    background:rgba(16,40,80,.05);color:#5a6679}
+  .chip.on{background:rgba(10,132,255,.10);color:#0a5fd0;font-weight:600}
+  .send{margin-left:auto;width:30px;height:30px;border-radius:50%;
+    background:linear-gradient(140deg,#0a84ff,#2b6cff);box-shadow:0 8px 18px -8px rgba(10,132,255,.9);
+    display:flex;align-items:center;justify-content:center;color:#fff;font-size:14px}
+
+  /* 手机小卡 */
+  #phone{width:236px;height:470px;left:50%;top:50%;margin:-235px 0 0 -118px;border-radius:34px;padding:9px;
+    background:linear-gradient(160deg,#ffffff,#eaeff8);
+    border:1px solid rgba(255,255,255,.95);
+    box-shadow:0 70px 120px -40px rgba(12,28,60,.5), inset 0 1px 0 #fff}
+  .pscr{width:100%;height:100%;border-radius:27px;overflow:hidden;
+    background:linear-gradient(170deg,#fbfcfe,#eef2f9);display:flex;flex-direction:column}
+  .pbar{height:34px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 13px;font-size:9px;color:#7b8698}
+  .ptop{height:40px;display:flex;align-items:center;gap:7px;padding:0 11px}
+  .ptop b{font-size:11.5px;color:#131a26;font-weight:600}
+  .ptop i{width:16px;height:16px;border-radius:5px;background:rgba(10,132,255,.14);margin-left:auto}
+  .pmsg{flex:1;padding:10px 11px;display:flex;flex-direction:column;gap:8px}
+  .pb{border-radius:11px;padding:7px 10px;font-size:9.5px;line-height:1.5;max-width:88%}
+  .pb.me{background:var(--blue);color:#fff;margin-left:auto}
+  .pb.ai{background:#fff;color:#28303f;box-shadow:0 4px 10px -8px rgba(16,40,80,.6)}
+  .pcomp{margin:8px;height:38px;border-radius:12px;background:#fff;
+    border:1px solid rgba(16,40,80,.08);display:flex;align-items:center;padding:0 9px;
+    font-size:9px;color:#a3adbd}
+
+  /* ---------- 卖点 ---------- */
+  #points{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%);
+    display:flex;flex-direction:column;gap:30px;align-items:center;transform-style:preserve-3d}
+  .pt{display:flex;align-items:center;gap:18px;font-size:40px;font-weight:600;width:1180px;flex:0 0 auto;
+    white-space:nowrap;
+    color:var(--ink);letter-spacing:-1px;will-change:transform,opacity}
+  .pt i{width:12px;height:12px;border-radius:50%;flex:none;
+    background:linear-gradient(140deg,#0a84ff,#5b5bd6);
+    box-shadow:0 0 0 7px rgba(10,132,255,.12), 0 10px 24px -8px rgba(10,132,255,.9)}
+  .pt s{text-decoration:none;font-weight:400;color:var(--sub);font-size:25px;letter-spacing:0}
+
+  /* ---------- 结尾 ---------- */
+  #end{position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;transform-style:preserve-3d}
+  #endLogo{width:112px;height:112px;object-fit:contain;
+    filter:drop-shadow(0 22px 40px rgba(10,60,140,.35))}
+  #endName{margin-top:22px;font-size:64px;font-weight:600;letter-spacing:-2px;color:var(--ink)}
+  #endVer{margin-top:10px;font-size:26px;color:var(--blue);font-weight:600;letter-spacing:6px}
+  #endUrl{margin-top:34px;font-size:20px;color:var(--sub);letter-spacing:1px}
+
+  #vignette{position:absolute;inset:0;pointer-events:none;
+    background:radial-gradient(1400px 900px at 50% 45%, rgba(255,255,255,0) 55%, rgba(210,222,240,.55) 100%)}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="glow" id="glow1"></div>
+  <div class="glow" id="glow2"></div>
+  <div class="glow" id="glow3"></div>
+
+  <div id="scene">
+    <!-- 品牌 -->
+    <div id="brand">
+      <div id="logoWrap"><img id="logoImg" src="assets/pet.png" alt=""></div>
+      <div id="wordmark"></div>
+      <div id="tagline">融合 <b>Agent</b> 架构 · 一个对话框装下全部模型</div>
+    </div>
+
+    <!-- 三张小卡 -->
+    <div class="layer" id="cards">
+      <div class="glass" id="cardA">
+        <div class="cbar"><span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="ctitle" style="margin-left:8px">对话</span></div>
+        <div style="padding:14px 18px;display:flex;flex-direction:column;gap:10px">
+          <div class="bub me">帮我整理下周的会议纪要</div>
+          <div class="bub ai">已经按项目分组，标出了 6 条待办，需要我直接建日历吗？</div>
+          <div class="bub me">建吧</div>
+        </div>
+      </div>
+
+      <div class="glass" id="cardB">
+        <div class="cbar"><span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="ctitle" style="margin-left:8px">混合 Agent</span></div>
+        <div class="grid6">
+          <div class="slot"><i></i><b>对话</b><s>主模型</s></div>
+          <div class="slot"><i style="background:linear-gradient(140deg,#00b3ff,#0a84ff)"></i><b>看图</b><s>视觉</s></div>
+          <div class="slot"><i style="background:linear-gradient(140deg,#7b5bff,#5b5bd6)"></i><b>画图</b><s>出图</s></div>
+          <div class="slot"><i style="background:linear-gradient(140deg,#ff7a59,#ff4d6d)"></i><b>视频</b><s>生成</s></div>
+          <div class="slot"><i style="background:linear-gradient(140deg,#22c55e,#0ea5a5)"></i><b>音频</b><s>转写</s></div>
+          <div class="slot"><i style="background:linear-gradient(140deg,#f5a524,#f97316)"></i><b>看视频</b><s>理解</s></div>
+        </div>
+      </div>
+
+      <div class="glass" id="cardC">
+        <div class="cbar"><span class="dot"></span><span class="dot"></span><span class="dot"></span>
+          <span class="ctitle" style="margin-left:8px">三端同屏</span></div>
+        <div class="devices">
+          <div class="dev pc"><span></span><span style="width:60%"></span></div>
+          <div class="dev ph"><span></span><span style="width:70%"></span></div>
+          <div class="dev wb"><span></span><span style="width:50%"></span></div>
+        </div>
+        <div style="text-align:center;font-size:11.5px;color:#8b95a6;margin-top:12px">
+          设置、会话、密钥同步走同一个内核
+        </div>
+      </div>
+    </div>
+
+    <!-- 主界面 + 手机 -->
+    <div class="layer" id="heroLayer">
+      <div class="glass" id="hero">
+        <div class="app">
+          <div class="side">
+            <div class="brandrow"><img src="assets/pet.png"><b>deepsleep</b><div class="newbtn">+</div></div>
+            <div class="searchbox">搜索对话</div>
+            <div class="conv on"><em></em>周报整理</div>
+            <div class="conv"><em></em>重构登录模块</div>
+            <div class="conv"><em></em>给客户写方案</div>
+            <div class="conv"><em></em>看这张架构图</div>
+            <div class="conv"><em></em>批量改文件名</div>
+          </div>
+          <div class="main">
+            <div class="topbar">
+              <span class="pill">默认 · 免登录试用</span>
+              <span class="pill ghost">gpt-6.2-sol</span>
+              <div class="sp"></div>
+              <span class="pill ghost">chat · 闲聊</span>
+            </div>
+            <div class="chat">
+              <div class="msg me"><div class="av me"></div>
+                <div class="bubble me">把 releases 里超过 30 天的旧安装包删掉，只留最近三个</div></div>
+              <div class="msg"><div class="av"></div>
+                <div class="bubble">扫了一遍 <code>release/</code>，找到 11 个旧包，共 780 MB。<br>
+                已保留 3.2.4 系列，其余移到回收站（可撤销）。<br>
+                顺手更新了 <code>latest.json</code> 的指向。</div></div>
+              <div class="msg me"><div class="av me"></div>
+                <div class="bubble me">再把版本号升到 4.0，出两个 ABI 的安卓包</div></div>
+              <div class="msg"><div class="av"></div>
+                <div class="bubble">版本已改到 <code>4.0.0 / aurora</code>，arm64 与 x64 都已签名出包，
+                放在 <code>release/</code>。<br>要现在推 GitHub 吗？</div></div>
+              <div class="msg me"><div class="av me"></div>
+                <div class="bubble me">先本地验一遍，没问题再发</div></div>
+            </div>
+            <div class="composer">
+              <div class="ph">今天帮你做些什么？ @ 添加上下文，/ 调用技能与指令</div>
+              <div class="row">
+                <span class="chip">+</span>
+                <span class="chip on">work · 需确认</span>
+                <span class="chip">模型</span>
+                <div class="send">↑</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass" id="phone">
+        <div class="pscr">
+          <div class="pbar"><span>09:32</span><span>▲ ▮</span></div>
+          <div class="ptop"><b>deepsleep</b><i></i></div>
+          <div class="pmsg">
+            <div class="pb me">在外面，帮我看下服务器还剩多少空间</div>
+            <div class="pb ai">根分区 68% 已用，剩 31 GB。日志占了 4.2 GB，要我清吗？</div>
+            <div class="pb me">清</div>
+            <div class="pb ai">已清理，现在剩 35 GB。</div>
+          </div>
+          <div class="pcomp">今天帮你做些什么？</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 卖点 -->
+    <div id="points">
+      <div class="pt" id="pt1"><i></i>融合 Agent 架构<s>对话 · 看图 · 画图 · 视频 · 音频共用一个上下文</s></div>
+      <div class="pt" id="pt2"><i></i>槽位各自独立<s>每个模型可配自己的地址、Key、协议</s></div>
+      <div class="pt" id="pt3"><i></i>一个内核<s>桌面、网页、安卓同一套</s></div>
+      <div class="pt" id="pt4"><i></i>密钥只留本机<s>加密存放，不上传明文</s></div>
+    </div>
+
+    <!-- 结尾 -->
+    <div id="end">
+      <img id="endLogo" src="assets/pet.png" alt="">
+      <div id="endName">deepsleep</div>
+      <div id="endVer">4.0 · AURORA</div>
+      <div id="endUrl">免登录即可试用 · deepsleep.liziserver.site</div>
+    </div>
+  </div>
+
+  <div id="vignette"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const seg = (t, s, d) => clamp((t - s) / d);
+const out3 = x => 1 - Math.pow(1 - x, 3);
+const out5 = x => 1 - Math.pow(1 - x, 5);
+const outExpo = x => (x >= 1 ? 1 : 1 - Math.pow(2, -10 * x));
+const io = x => (x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+const mix = (a, b, k) => a + (b - a) * k;
+
+// 字标拆字
+const WORD = 'deepsleep';
+const wm = $('wordmark');
+const letters = [...WORD].map(ch => {
+  const s = document.createElement('span');
+  s.textContent = ch;
+  wm.appendChild(s);
+  return s;
+});
+
+const E = {
+  glow1: $('glow1'), glow2: $('glow2'), glow3: $('glow3'),
+  brand: $('brand'), logoWrap: $('logoWrap'), tagline: $('tagline'),
+  cards: $('cards'), cardA: $('cardA'), cardB: $('cardB'), cardC: $('cardC'),
+  heroLayer: $('heroLayer'), hero: $('hero'), phone: $('phone'),
+  points: $('points'),
+  pt: [$('pt1'), $('pt2'), $('pt3'), $('pt4')],
+  end: $('end'), endLogo: $('endLogo'), endName: $('endName'),
+  endVer: $('endVer'), endUrl: $('endUrl'),
+};
+
+// 时间轴（秒）
+const T = {
+  logoIn: 0.2, letters: 1.0, tagline: 2.2,
+  brandUp: 4.4,          // 品牌缩小上移
+  cardsIn: 5.0,          // 三张小卡入场
+  heroIn: 10.0,          // 主界面入场
+  pointsIn: 16.4,        // 卖点
+  endIn: 21.8,           // 结尾
+  total: 26.0,
+};
+
+function render(t) {
+  t = Math.max(0, Math.min(T.total, t));
+
+  // ---- 光晕：缓慢呼吸 + 漂移 ----
+  const drift = t / T.total;
+  E.glow1.style.transform =
+    `translate3d(${Math.sin(t * 0.30) * 70}px, ${Math.cos(t * 0.24) * 50}px, 0) scale(${mix(0.72, 1.18, out3(seg(t, 0, 4.5)))})`;
+  E.glow1.style.opacity = mix(0, .92, out3(seg(t, 0, 2.4))) * mix(1, .66, seg(t, 16, 6));
+  E.glow2.style.transform =
+    `translate3d(${Math.sin(t * 0.42 + 1.2) * 90}px, ${Math.cos(t * 0.33) * 70}px, 0) scale(${mix(0.8, 1.12, seg(t, 1, 8))})`;
+  E.glow2.style.opacity = mix(0, .85, out3(seg(t, 0.6, 3))) * mix(1, .42, seg(t, 18, 6));
+  E.glow3.style.transform = `translate3d(${Math.cos(t * 0.36) * 80}px, ${Math.sin(t * 0.29) * 60}px, 0)`;
+  E.glow3.style.opacity = mix(0, .8, out3(seg(t, 1.2, 3)));
+
+  // ---- 品牌 ----
+  const li = outExpo(seg(t, T.logoIn, 2.0));
+  const up = io(seg(t, T.brandUp, 1.6));
+  const brandOut = io(seg(t, T.pointsIn, 1.5));
+
+  E.logoWrap.style.transform =
+    `translate3d(0,${mix(0, -14, li)}px,${mix(-560, 0, li)}px) rotateY(${mix(26, 0, li)}deg) rotateX(${mix(-12, 0, li)}deg) scale(${mix(.86, 1, li)})`;
+  E.logoWrap.style.opacity = out3(seg(t, 0.2, 1.0)) * (1 - brandOut);
+
+  letters.forEach((s, i) => {
+    const k = out5(seg(t, T.letters + i * 0.055, 1.1));
+    s.style.transform = `translateY(${mix(34, 0, k)}px)`;
+    s.style.opacity = k * (1 - brandOut);
+  });
+
+  const tag = out3(seg(t, T.tagline, 1.2));
+  E.tagline.style.opacity = tag * (1 - brandOut);
+  E.tagline.style.transform = `translateY(${mix(18, 0, tag)}px)`;
+
+  // 品牌整体：上移 + 缩小 + 后退
+  const bs = mix(1, .52, up);
+  E.brand.style.transform =
+    `translate3d(0,${mix(0, -230, up)}px,${mix(0, -120, up)}px) scale(${bs})`;
+  E.brand.style.opacity = up < 1 ? 1 : mix(1, 0, io(seg(t, T.cardsIn + 0.6, 1.2)));
+
+  // ---- 三张小卡 ----
+  // 布局：左、中、右，带 3D 姿态
+  const layout = [
+    { el: E.cardA, x: -520, y: -26, z: 40, ry: 15, rx: 4, d: 0, sc: 1.16 },
+    { el: E.cardB, x: 0, y: 26, z: 90, ry: 0, rx: 0, d: 0.14, sc: 1.16 },
+    { el: E.cardC, x: 520, y: -26, z: 40, ry: -15, rx: 4, d: 0.28, sc: 1.16 },
+  ];
+
+  // 入场 → 停留 → 散开退后
+  const openOut = io(seg(t, T.heroIn - 0.6, 1.4));
+  layout.forEach((L, i) => {
+    const k = outExpo(seg(t, T.cardsIn + L.d, 1.5));
+    const float = Math.sin((t - T.cardsIn) * 0.9 + i * 1.7) * 8;
+    const x = mix(L.x, L.x * 1.85, openOut);
+    const y = mix(L.y + 420, L.y, k) + float + mix(0, -40, openOut);
+    const z = mix(L.z - 500, L.z, k) + mix(0, -520, openOut);
+    const ry = mix(L.ry * 1.9, L.ry, k) + mix(0, L.ry > 0 ? 12 : -12, openOut);
+    const op = k * (1 - io(seg(t, T.heroIn + 1.2, 1.2)));
+    L.el.style.transform =
+      `translate3d(${x}px,${y}px,${z}px) rotateY(${ry}deg) rotateX(${L.rx}deg) scale(${L.sc})`;
+    L.el.style.opacity = op;
+  });
+
+  // ---- 主界面 + 手机 ----
+  const hk = outExpo(seg(t, T.heroIn, 2.0));
+  const hOut = io(seg(t, T.pointsIn - 1.0, 1.3));
+  const hx = mix(0, -150, hOut);
+  const hy = mix(150, 0, hk) + mix(0, 70, hOut);
+  const hz = mix(-900, 0, hk) + mix(0, -700, hOut);
+  const hry = mix(-24, -7, hk) + mix(0, -16, hOut);
+  const hrx = mix(14, 5, hk) + mix(0, 8, hOut);
+  E.hero.style.transform =
+    `translate3d(${hx + 34}px,${hy}px,${hz}px) rotateY(${hry}deg) rotateX(${hrx}deg) scale(1.0)`;
+  E.hero.style.opacity = hk * (1 - hOut);
+
+  const pk = outExpo(seg(t, T.heroIn + 0.55, 2.0));
+  E.phone.style.transform =
+    `translate3d(${mix(820, 760, pk) + 90 * hOut}px,${mix(470, 54, pk) + 40 * hOut}px,${mix(-600, 230, pk) - 200 * hOut}px) ` +
+    `rotateY(${mix(38, -14, pk)}deg) rotateX(${mix(10, 3, pk)}deg) rotateZ(${mix(8, -3, pk)}deg) scale(1.1)`;
+  E.phone.style.opacity = pk * (1 - hOut);
+
+  // ---- 卖点 ----
+  E.points.style.opacity = 1;
+  E.pt.forEach((el, i) => {
+    const s0 = T.pointsIn + 0.30 + i * 0.42;
+    const k = outExpo(seg(t, s0, 1.2));
+    const o = io(seg(t, T.endIn - 0.2, 0.9));
+    el.style.opacity = k * (1 - o);
+    el.style.transform =
+      `translate3d(${mix(-160, 0, k)}px,${mix(0, -30 * o, 0)}px,${mix(-420, 0, k)}px)`;
+  });
+
+  // ---- 结尾 ----
+  const ek = outExpo(seg(t, T.endIn, 1.8));
+  E.end.style.opacity = ek;
+  E.end.style.transform = `translate3d(0,${mix(40, 0, ek)}px,${mix(-420, 0, ek)}px)`;
+  E.endLogo.style.transform = `scale(${mix(0.8, 1, ek)}) rotateY(${mix(22, 0, ek)}deg)`;
+  const nameK = out3(seg(t, T.endIn + 0.35, 1.2));
+  E.endName.style.opacity = nameK;
+  E.endName.style.transform = `translateY(${mix(22, 0, nameK)}px)`;
+  E.endVer.style.opacity = out3(seg(t, T.endIn + 0.8, 1.0));
+  E.endUrl.style.opacity = out3(seg(t, T.endIn + 1.15, 1.0)) * 0.78;
+
+  // 结尾光晕再呼吸一次
+  const beat = 1 + Math.sin(Math.max(0, t - T.endIn) * 2.4) * 0.02;
+  E.glow1.style.transform += ` scale(${beat})`;
+}
+
+window.render = render;
+const q = new URLSearchParams(location.search);
+render(q.has('t') ? parseFloat(q.get('t')) : 0);
+</script>
+</body>
+</html>

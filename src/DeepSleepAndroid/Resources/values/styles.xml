@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- 深色底 + 无标题栏：界面自己画标题栏，Android 这边不要再套一层 -->
+  <style name="DsTheme" parent="@android:style/Theme.Material.NoActionBar">
+    <item name="android:windowBackground">#0f0f12</item>
+    <item name="android:statusBarColor">#0f0f12</item>
+    <item name="android:navigationBarColor">#0f0f12</item>
+    <item name="android:windowLightStatusBar">false</item>
+    <item name="android:windowLightNavigationBar">false</item>
+    <item name="android:windowSoftInputMode">adjustResize</item>
+    <item name="android:colorAccent">#0a84ff</item>
+  </style>
+</resources>

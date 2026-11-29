@@ -36,12 +36,36 @@ public sealed partial class Kernel
     private AppConfig _config = new();
 
 /// <summary>Router 与 Worker 各自的接口配置，默认跟随主模型。</summary>
-    private AppConfig RouterCfg => _config.WithBinding(_config.Router);
+    /// <summary>
+    /// 当前真正生效的配置：选了混合 Agent 就用它把六个槽位全覆盖掉。
+    /// 这是整个混合 Agent 的接入点 —— 只在这里换配置，Agent / Engine 主循环一行都不用改，
+    /// 所以「六个模型共享上下文」是天然成立的（同一条会话历史，只是每步换了个模型）。
+    /// </summary>
+    private AppConfig EffectiveCfg => _config.WithHybrid(EffectiveHybrid);
+    private AppConfig RouterCfg => EffectiveHybrid is { } h
+        ? _config.WithHybrid(h)
+        : _config.WithBinding(_config.Router);
+    /// <summary>
+    /// 当前生效的混合 Agent。全新安装（没选过、也没填过任何 Key）直接落到官方「默认」：
+    /// 它对未登录设备也是可用的（5 个会话 × 每会话 10 条），省掉「先去设置里配一家」的门槛。
+    /// </summary>
+    private HybridAgent? EffectiveHybrid
+    {
+        get
+        {
+            var h = _config.ActiveHybridAgent;
+            if (h == null && _config.ActiveHybrid.Trim().Length == 0 && _config.ApiKey.Trim().Length == 0)
+                h = HybridDefaults.Default(_config.GatewayToken);
+            return h;
+        }
+    }
     private AppConfig WorkerCfg => _config.WithBinding(_config.Worker);
     private string _dataDir = "";
     /// <summary>Session 数据库：每个会话一个独立文件 + 可查询索引，供 Router / Watchdog 后续使用。</summary>
     internal SessionStore Sessions { get; private set; } = null!;
     private string _lastTime = "";
+    /// <summary>要等界面连上之后才弹的提示（构造阶段 Toast 没人收）。</summary>
+    private string _pendingNotice = "";
     /// <summary>初始提示词（AGENT.md 去注释后的正文）：所有对话共享。</summary>
     private string _agentMd = "";
     private int _tab;                                  // 0 = AI 助手，1 = Agent 集群
@@ -125,7 +149,20 @@ public sealed partial class Kernel
         SyncSessionSidCounters();
         _engine.SetModelDir(_dataDir);
         _config = AppConfig.Load(_dataDir);
-        _engine.ApplyConfig(_config);
+        // 老版本的 config.json 里 Key 是明文：读到明文就立刻重写一次，封存成密文再留在磁盘上。
+        if (_config.HadPlaintextSecrets) _config.Save();
+        // 从别的电脑 / 别的 Windows 账户复制过来的配置，密钥解不开（DPAPI 只认本机本用户）。
+        // 构造阶段界面还没连上，先存着，等 Boot 推完首屏再弹。
+        if (_config.KeyUnreadable)
+            _pendingNotice = "配置里的密钥无法解密（多半是从别的电脑复制的），请重新填写 API Key。";
+        // 内置「默认」Agent 的 Key 是服务器签发的匿名设备令牌：没配自己家的 Key 就补领一次，
+        // 不然首次发消息会因为没令牌被网关挡回 401。
+        if (_config.ApiKey.Trim().Length == 0) EnsureGatewayToken();
+        // 已登录的机器启动时对一次云端：上次可能是在另一台电脑上改的设置。
+        // 延迟几秒再跑，别跟窗口初始化抢资源；只有全新安装才会自动应用，已有配置只提示。
+        if (_config.GatewayLoggedIn)
+            _ = Task.Run(async () => { await Task.Delay(4000).ConfigureAwait(false); AutoSyncOnLogin(); });
+        _engine.ApplyConfig(EffectiveCfg);
         // 亮/暗模式各自一整套固有 CSS 在 ui/theme-dark.css + theme-light.css，由前端按主题启停，不经过皮肤系统。
         try { ExtensionStore.PurgeBuiltins(_dataDir); } catch { }
         // 内置皮肤随程序分发，复制到 data\skins。首启用 ArkUI 那套并切成亮色，它按亮色设计。
@@ -155,7 +192,7 @@ public sealed partial class Kernel
         _agent.Memory = _memory;
         _agent.ApplyConfig(RouterCfg);
         if (_config.UseOllama) _agent.Backend = "llm";
-        _agent.MultimodalMain = _config.MultimodalMain;
+        _agent.MultimodalMain = EffectiveCfg.MultimodalMain;
         _agent.WebSearchEnabled = _config.WebSearch;
         // 初始提示词（data\AGENT.md）：所有对话共享，会话里不可改，只有设置里能改
         _agentMd = LoadAgentMd();
@@ -169,6 +206,8 @@ public sealed partial class Kernel
         _agent.ConfirmRequested += ConfirmCommandAsync;
         _agent.SkillUsed += OnSkillUsed;
         _agent.ContextCompacted += OnAgentCompacted;
+        _agent.TodoChanged += OnAgentTodo;
+        _agent.UsageChanged += OnAgentUsage;
 
         _skills = SkillStore.Load(_dataDir);
         _agent.Skills = _skills;
@@ -182,9 +221,9 @@ public sealed partial class Kernel
 
         _clusterAgent.DataDir = _dataDir;
         _clusterAgent.Memory = _memory;
-        _clusterAgent.ApplyConfig(_config);
+        _clusterAgent.ApplyConfig(EffectiveCfg);
         if (_config.UseOllama) _clusterAgent.Backend = "llm";
-        _clusterAgent.MultimodalMain = _config.MultimodalMain;
+        _clusterAgent.MultimodalMain = EffectiveCfg.MultimodalMain;
         _clusterAgent.WebSearchEnabled = _config.WebSearch;
         _clusterAgent.CustomPrompt = _agentMd;
         _clusterAgent.MessageAdded += OnClusterMessage;
@@ -194,6 +233,7 @@ public sealed partial class Kernel
         _clusterAgent.ReasoningStreaming += OnClusterReasoningStreaming;
         _clusterAgent.StatusNote += OnAgentStatusNote;
         _clusterAgent.ContextCompacted += OnClusterCompacted;
+        _clusterAgent.UsageChanged += OnClusterUsage;
 
         // 连接器：磁盘上连过哪个账号，就给 Agent 装上对应工具
         RefreshConnectors();
@@ -275,6 +315,7 @@ public sealed partial class Kernel
             ["theme"] = _config.Theme,
             ["convs"] = ConvListJson(_tab),
             ["conv"] = ConvJson(cur),
+            ["todo"] = TodoPayload(_tab == 1 ? _clusterCur.Sid : _agentCur.Sid),
             ["items"] = cur.Items.Select(ItemJson).ToList(),
             ["status"] = StatusJson(_tab),
             ["agents"] = AgentsJson(_tab),
@@ -291,6 +332,13 @@ public sealed partial class Kernel
             ["pet"] = _config.PetEnabled,
             ["update"] = _pendingUpdate == null ? null : UpdateJson(_pendingUpdate),
         });
+
+        // 首屏推完才弹：构造阶段的 Toast 没人收
+        if (_pendingNotice.Length > 0)
+        {
+            Toast(_pendingNotice, "warn");
+            _pendingNotice = "";
+        }
     }
 
     /// <summary>桌宠拖拽结束：记住位置（外壳直接调，避免多绕一层协议）。</summary>
@@ -403,6 +451,23 @@ public sealed partial class Kernel
 
             case "settingsGet": EmitSettings(); break;
             case "settingsSave": SaveSettings(a); break;
+            // 同账号设置同步：换台电脑登录，配置也跟着过来
+            case "syncPull": SyncPull(); break;
+            case "syncPush": SyncPush(); break;
+            // 混合 Agent：一套档案配齐六个模型（对话/看图/画图/生视频/听音频/看视频）
+            case "hybridList": EmitHybrid(); break;
+            case "hybridSave": HybridSave(a); break;
+            case "hybridDelete": HybridDelete(GetStr(a, "id") ?? ""); break;
+            case "hybridSelect": HybridSelect(GetStr(a, "id") ?? ""); break;
+            case "hybridTest": await HybridTestAsync(a).ConfigureAwait(false); break;
+            // 官方网关账号：邮箱验证码登录（额度按账号算，未登录走 5×10 的匿名额度）
+            case "gatewaySendCode": GatewaySendCode(GetStr(a, "email") ?? ""); break;
+            // 第一次用验证码，之后用密码
+            case "gatewayPasswordLogin": GatewayPasswordLogin(GetStr(a, "email") ?? "", GetStr(a, "password") ?? ""); break;
+            case "gatewaySetPassword": GatewaySetPassword(GetStr(a, "password") ?? "", GetStr(a, "oldPassword") ?? ""); break;
+            case "gatewayVerify": GatewayVerify(GetStr(a, "email") ?? "", GetStr(a, "code") ?? ""); break;
+            case "gatewayLogout": GatewayLogout(); break;
+            case "gatewayUsage": GatewayUsage(); break;
             // 按供应商保存的配置档案：一键恢复某家的 Key / 模型 / 协议
             case "apiRestore": RestoreProfile(GetStr(a, "url") ?? ""); break;
             // 对话框内直接换模型（不用进设置）
@@ -586,6 +651,29 @@ public sealed partial class Kernel
             ["sendLabel"] = SendLabel(st),
             ["canRegenerate"] = st == RunState.Idle,
             ["status"] = kind == 0 ? AgentStatusText() : ClusterStatusText(),
+            // 切会话时一并下发用量：底部那行 token / 工具通道要跟着当前会话换，不能停在上一轮
+            ["usage"] = UsageJson(kind, conv.Sid),
+        };
+    }
+
+    /// <summary>用量快照（token + 工具调用通道），同时给 status 与 usage 事件复用。</summary>
+    private Dictionary<string, object?> UsageJson(int kind, int sid)
+    {
+        var a = kind == 2 ? _clusterAgent : _agent;
+        var u = a.UsageFor(sid);
+        return new Dictionary<string, object?>
+        {
+            ["prompt"] = u.Prompt,
+            ["completion"] = u.Completion,
+            ["cached"] = u.Cached,
+            ["totalPrompt"] = u.TotalPrompt,
+            ["totalCompletion"] = u.TotalCompletion,
+            ["totalCached"] = u.TotalCached,
+            ["calls"] = u.Calls,
+            ["reported"] = u.Reported,
+            ["channel"] = u.Channel,
+            ["channelWhy"] = u.ChannelWhy,
+            ["model"] = a.ModelTag,
         };
     }
 
@@ -607,8 +695,17 @@ public sealed partial class Kernel
     {
         ["apiUrl"] = _config.ApiUrl,
         ["apiModel"] = _config.ApiModel,
+        // 真正在用的模型：全新安装没填 Key 时，生效的是内置「默认」Agent，
+        // 界面顶栏必须显示它，否则用户看到的是配置里那条没 Key 的旧模型，以为坏了。
+        ["effectiveModel"] = EffectiveHybrid is { } _eh ? _eh.ChatModel : _config.ApiModel,
+        ["effectiveName"] = EffectiveHybrid is { } _eh2 ? _eh2.Name : "本机默认",
         ["apiKey"] = _config.ApiKey,
         ["apiFormat"] = _config.ApiFormat,
+        // 混合 Agent：列表（含内置「默认」）、当前选中、网关账号状态
+        ["hybridAgents"] = HybridListJson(),
+        ["activeHybrid"] = _config.ActiveHybrid,
+        ["gatewayAccount"] = _config.GatewayAccount,
+        ["gatewayBound"] = _config.GatewayToken.Length > 0,
         ["ollamaModel"] = _config.OllamaModel,
         ["ollamaModelStrong"] = _config.OllamaModelStrong,
         ["ollamaUrl"] = _config.OllamaUrl,
@@ -633,6 +730,8 @@ public sealed partial class Kernel
         ["updateUrl"] = _config.UpdateUrl,
         ["autoCheckUpdate"] = _config.AutoCheckUpdate,
         ["updateSource"] = _config.UpdateSource,
+        // 界面语言：前端 applySettings 第一时间读它来切 i18n，缺了会一直停在中文
+        ["language"] = _config.Language,
         ["petEnabled"] = _config.PetEnabled,
         ["agentMd"] = ReadAgentMdFile(),
         ["blenderPath"] = _config.BlenderPath,

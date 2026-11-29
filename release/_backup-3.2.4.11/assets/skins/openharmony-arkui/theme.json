@@ -1,0 +1,31 @@
+{
+  "id": "openharmony-arkui",
+  "name": "OpenHarmony · ArkUI 清悦",
+  "version": "1.0.0",
+  "author": "deepsleep",
+  "description": "参考 OpenHarmony 6.1 与 ArkUI 风格的原创非官方亮色皮肤：浅灰画布、白色大圆角卡片、蓝色胶囊控件、克制动效和清晰文字。建议搭配亮色模式。（随客户端内置，首次启动默认启用）",
+  "base": "light",
+  "css": "style.css",
+  "vars": {
+    "--bg": "#f1f3f5",
+    "--panel": "#ffffff",
+    "--side": "#f7f8fa",
+    "--text": "#18212f",
+    "--muted": "#536174",
+    "--border": "#d3dae4",
+    "--bubble": "#ffffff",
+    "--self": "#0b55cc",
+    "--self-text": "#ffffff",
+    "--input": "#ffffff",
+    "--hover": "#e7edf5",
+    "--sel": "#e2edff",
+    "--card": "#ffffff",
+    "--code": "#eef1f6",
+    "--shadow": "0 12px 40px rgba(28,46,75,.12)",
+    "--chipbg": "#eaf0f6",
+    "--chipon": "#dceaff",
+    "--ring": "rgba(11,85,204,.22)",
+    "--radius": "20px"
+  },
+  "builtin": 1
+}

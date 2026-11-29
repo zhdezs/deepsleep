@@ -26,6 +26,7 @@ public sealed partial class Kernel
             ["tab"] = _tab,
             ["convs"] = ConvListJson(_tab),
             ["conv"] = ConvJson(conv),
+            ["todo"] = TodoPayload(_tab == 1 ? _clusterCur.Sid : _agentCur.Sid),
             ["items"] = conv.Items.Select(ItemJson).ToList(),
             ["status"] = StatusJson(_tab),
             ["agents"] = AgentsJson(_tab),
@@ -49,7 +50,7 @@ public sealed partial class Kernel
         };
         switch (kind)
         {
-            case 0: _agent.NewSession(conv.Sid); _agentConvs.Add(conv); break;
+            case 0: _agent.NewSession(conv.Sid); _agent.SetConvTag("c" + conv.Sid); _agentConvs.Add(conv); break;
             case 1: _engine.NewSession(conv.Sid); _counterConvs.Add(conv); break;
             default: _clusterAgent.NewSession(conv.Sid); _clusterConvs.Add(conv); break;
         }
@@ -69,6 +70,7 @@ public sealed partial class Kernel
             ["tab"] = _tab,
             ["convs"] = ConvListJson(_tab),
             ["conv"] = ConvJson(conv),
+            ["todo"] = TodoPayload(_tab == 1 ? _clusterCur.Sid : _agentCur.Sid),
             ["items"] = conv.Items.Select(ItemJson).ToList(),
             ["status"] = StatusJson(_tab),
             ["agents"] = AgentsJson(_tab),
@@ -89,6 +91,7 @@ public sealed partial class Kernel
             ["tab"] = _tab,
             ["convs"] = ConvListJson(_tab),
             ["conv"] = ConvJson(conv),
+            ["todo"] = TodoPayload(_tab == 1 ? _clusterCur.Sid : _agentCur.Sid),
             ["items"] = conv.Items.Select(ItemJson).ToList(),
             ["status"] = StatusJson(_tab),
             ["agents"] = AgentsJson(_tab),
@@ -157,6 +160,7 @@ public sealed partial class Kernel
             ["tab"] = _tab,
             ["convs"] = ConvListJson(_tab),
             ["conv"] = ConvJson(cur),
+            ["todo"] = TodoPayload(_tab == 1 ? _clusterCur.Sid : _agentCur.Sid),
             ["items"] = cur.Items.Select(ItemJson).ToList(),
             ["status"] = StatusJson(_tab),
             ["agents"] = AgentsJson(_tab),
@@ -182,6 +186,7 @@ public sealed partial class Kernel
             ["tab"] = _tab,
             ["convs"] = ConvListJson(_tab),
             ["conv"] = ConvJson(conv),
+            ["todo"] = TodoPayload(_tab == 1 ? _clusterCur.Sid : _agentCur.Sid),
             ["items"] = new List<object>(),
             ["status"] = StatusJson(_tab),
             ["agents"] = AgentsJson(_tab),
@@ -244,7 +249,7 @@ public sealed partial class Kernel
             CapabilityGrants = dto.CapabilityGrants ?? new(),
             IsPinned = dto.IsPinned,
         };
-        if (kind == 0) _agent.NewSession(conv.Sid);
+        if (kind == 0) { _agent.NewSession(conv.Sid); _agent.SetConvTag("c" + conv.Sid); }
         else if (kind == 1) _engine.NewSession(conv.Sid);
         else _clusterAgent.NewSession(conv.Sid);
         foreach (var m in dto.Messages)
@@ -672,6 +677,10 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
             }
         }
         if (a.TryGetProperty("petEnabled", out _)) _config.PetEnabled = GetBool(a, "petEnabled");
+        // 界面语言：zh / en。它同时决定提示词语言，所以必须在下面 ApplyConfig 之前落盘
+        string? langWant = GetStr(a, "language");
+        if (!string.IsNullOrWhiteSpace(langWant))
+            _config.Language = langWant!.Trim().ToLowerInvariant().StartsWith("en") ? "en" : "zh";
 
         // 保存前先把「旧供应商」的配置收进档案 —— 用户是从它切走的，这份档不能丢
         if (!string.IsNullOrWhiteSpace(prevUrl) && prevUrl != _config.ApiUrl)
@@ -690,14 +699,14 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         string? agentMd = GetStr(a, "agentMd");
         if (agentMd != null) SaveAgentMd(agentMd);
 
-        _engine.ApplyConfig(_config);
+        _engine.ApplyConfig(EffectiveCfg);
         _agent.ApplyConfig(RouterCfg);
-        _clusterAgent.ApplyConfig(_config);
+        _clusterAgent.ApplyConfig(EffectiveCfg);
         string backend = _config.UseOllama ? "llm" : "auto";
         _agent.Backend = backend;
         _clusterAgent.Backend = backend;
-        _agent.MultimodalMain = _config.MultimodalMain;
-        _clusterAgent.MultimodalMain = _config.MultimodalMain;
+        _agent.MultimodalMain = EffectiveCfg.MultimodalMain;
+        _clusterAgent.MultimodalMain = EffectiveCfg.MultimodalMain;
         string? mode = GetStr(a, "mode");
         if (!string.IsNullOrWhiteSpace(mode)) SetAgentMode(mode);
         if (a.TryGetProperty("fast", out _)) SetFast(GetBool(a, "fast"));
@@ -706,6 +715,8 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         EmitStatus(0);
         EmitStatus(2);
         Emit(new { ev = "pet", enabled = _config.PetEnabled });
+        // 登录状态下改完设置就去云端备份一份（内部有 2.5 秒去抖，连续保存只发一次）
+        ScheduleSyncPush();
     }
 
     /// <summary>把一套 API 配置写进「按供应商」的档案。空 Key 不会覆盖已有的 Key —— 用户可能只是改了模型名就保存，不该把之前存好的 Key 清掉。</summary>
@@ -747,9 +758,9 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         if (!string.IsNullOrWhiteSpace(p.ApiModel)) _config.ApiModel = p.ApiModel;
         if (!string.IsNullOrWhiteSpace(p.ApiFormat)) _config.ApiFormat = p.ApiFormat;
         _config.Save();
-        _engine.ApplyConfig(_config);
+        _engine.ApplyConfig(EffectiveCfg);
         _agent.ApplyConfig(RouterCfg);
-        _clusterAgent.ApplyConfig(_config);
+        _clusterAgent.ApplyConfig(EffectiveCfg);
 
         string label = string.IsNullOrWhiteSpace(p.Label) ? url : p.Label;
         EmitSettings();
@@ -766,9 +777,9 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         _config.ApiModel = model;
         StoreProfile(_config.ApiUrl, _config.ApiKey, _config.ApiModel, _config.ApiFormat, PlatformLabelFor(_config.ApiUrl));
         _config.Save();
-        _engine.ApplyConfig(_config);
+        _engine.ApplyConfig(EffectiveCfg);
         _agent.ApplyConfig(RouterCfg);
-        _clusterAgent.ApplyConfig(_config);
+        _clusterAgent.ApplyConfig(EffectiveCfg);
         EmitSettings();
         Toast($"已切换到「{model}」。", "info");
     }
@@ -796,9 +807,9 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         _config.ApiThinking = lv != "off";
         _config.ReasoningEffort = lv == "off" ? "" : lv;
         _config.Save();
-        _engine.ApplyConfig(_config);
+        _engine.ApplyConfig(EffectiveCfg);
         _agent.ApplyConfig(RouterCfg);
-        _clusterAgent.ApplyConfig(_config);
+        _clusterAgent.ApplyConfig(EffectiveCfg);
         EmitSettings();
         EmitStatus(0);
         string name = lv switch
@@ -960,7 +971,7 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
             _agent.Backend = "llm";
             _clusterAgent.Backend = "llm";
             _agent.ApplyConfig(RouterCfg);
-            _clusterAgent.ApplyConfig(_config);
+            _clusterAgent.ApplyConfig(EffectiveCfg);
             AddAgentSys(_agentCur.Sid, " Ollama + 大模型安装完成，已切换到本地模型（不花 API 额度）。");
             EmitStatus(0);
             EmitSettings();

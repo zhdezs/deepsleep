@@ -152,6 +152,12 @@ public sealed partial class Kernel
         };
     }
 
+    /// <summary>集群成员用了一次模型：用量归到该成员会话上，前端只看当前会话。</summary>
+    private void OnClusterUsage(int sid, Agent.UsageSnapshot u)
+    {
+        Emit(new { ev = "usage", kind = 2, conv = sid, usage = UsageJson(2, sid) });
+    }
+
     /// <summary>集群成员开始用工具：更新名片上的「正在做什么」。</summary>
     private void OnClusterToolStarted(int sid, string tool)
     {

@@ -20,12 +20,47 @@
   .wbanner a { color: var(--blue, #0a84ff); text-decoration: none; }
   .wbanner.hidden { display: none; }
   .bubble img.genimg { max-height: 420px; border-radius: 12px; }
+
+  /* ===== 手机（安卓）适配：侧栏改抽屉 ===== */
+  .side-btn, .side-mask { display: none; }
+  @media (max-width: 680px) {
+    #app { height: 100dvh; }
+    #topbar { padding: 0 10px; gap: 8px; }
+    .seg { display: none; }
+    .side-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 34px; height: 32px; flex: 0 0 auto; border-radius: 9px;
+      background: var(--chipbg); border: 1px solid var(--border); cursor: pointer;
+      color: var(--text);
+    }
+    .tb-right { gap: 5px; margin-left: auto; }
+    .tb-right .pill { padding: 5px 9px; font-size: 11.5px; }
+    .tb-right .icon { width: 32px; height: 32px; }
+    #sidebar {
+      position: fixed; top: 0; bottom: 0; left: 0; width: 78vw; max-width: 300px;
+      z-index: 80; padding-top: 6px; transform: translateX(-104%);
+      transition: transform .24s ease; box-shadow: 8px 0 28px rgba(0,0,0,.24);
+      background: var(--panel); backdrop-filter: none;
+    }
+    body.sb-open #sidebar { transform: none; }
+    .side-mask {
+      display: block; position: fixed; inset: 0; z-index: 79; background: rgba(0,0,0,.34);
+      opacity: 0; pointer-events: none; transition: opacity .2s;
+    }
+    body.sb-open .side-mask { opacity: 1; pointer-events: auto; }
+    #msgs { padding: 12px 10px; }
+    #composer { padding: 8px 10px 10px; }
+    .compose-row { gap: 6px; }
+    .compose-foot .status { font-size: 11px; }
+    .bubble { max-width: 88%; }
+  }
 </style>
 </head>
 <body class="light">
 <div id="app">
 
   <header id="topbar">
+    <button id="btnSide" class="side-btn" title="会话列表" aria-label="会话列表"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true" style="width:17px;height:17px"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
     <div class="seg" id="seg">
       <button data-tab="0" class="on">deepsleep 网页版</button>
     </div>
@@ -80,6 +115,7 @@
   </div>
 </div>
 
+<div id="sideMask" class="side-mask"></div>
 <div id="toasts"></div>
 <div id="modalRoot"></div>
 <script src="../web.js"></script>

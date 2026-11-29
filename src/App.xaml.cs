@@ -115,6 +115,8 @@ public partial class App : Application
 
         // 顺手登记文件关联（HKCU，当前用户，不需要管理员）。装过一次以后再双击就能直接进这里。
         try { ExtensionStore.RegisterAssociations(Environment.ProcessPath ?? ""); } catch { }
+        // 开始菜单快捷方式指向了不存在的路径（安装目录被搬走 / 被测试构建改指）时顺手改回来
+        ShortcutRepair.TryEnsure();
         try
         {
             _window = new MainWindow();

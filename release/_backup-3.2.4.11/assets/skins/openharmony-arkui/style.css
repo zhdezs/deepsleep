@@ -1,0 +1,109 @@
+/* Original OpenHarmony / ArkUI inspired skin. All rules are scoped. */
+body.skin-on {
+ --bg:#f1f3f5; --panel:#ffffff; --side:#f7f8fa;
+ --text:#18212f; --muted:#536174; --border:#d3dae4;
+ --bubble:#ffffff; --self:#0b55cc; --self-text:#ffffff;
+ --input:#ffffff; --hover:#e7edf5; --sel:#e2edff; --card:#ffffff;
+ --code:#eef1f6; --shadow:0 12px 40px rgba(28,46,75,.12);
+ --chipbg:#eaf0f6; --chipon:#dceaff; --ring:rgba(11,85,204,.22);
+ --radius:20px; --blue:#0b55cc;
+ color-scheme:light; color:var(--text); background:var(--bg);
+ font-family:'HarmonyOS Sans SC','HarmonyOS Sans','Microsoft YaHei UI','Segoe UI',sans-serif;
+}
+body.skin-on::before, body.skin-on::after {content:none!important; animation:none!important;}
+body.skin-on #topbar {background:#fff; border-color:#e1e6ed; box-shadow:0 1px 5px rgba(28,46,75,.03); backdrop-filter:none;}
+body.skin-on #sidebar {background:var(--side); border-color:#e1e6ed; backdrop-filter:none;}
+body.skin-on .conv {border-radius:15px; padding:10px 12px; margin-bottom:5px; color:var(--text); transition:background-color .18s ease;}
+body.skin-on .conv:hover {background:#e7edf5;}
+body.skin-on .conv.on {background:#e2edff; color:#174b9c; box-shadow:inset 3px 0 0 #0b55cc;}
+body.skin-on .conv .p {color:#536174; opacity:1;}
+body.skin-on .side-top input {border-radius:18px; background:#eaf0f6; color:#18212f;}
+body.skin-on .seg {border-radius:20px; background:#edf1f6; border-color:transparent; padding:3px;}
+body.skin-on .seg button {border-radius:18px; color:#3e4d62; opacity:1;}
+body.skin-on .seg button.on {background:#fff; color:#0b55cc; opacity:1; box-shadow:0 2px 7px rgba(28,46,75,.09);}
+body.skin-on .pill, body.skin-on .btn.primary {background:#0b55cc; color:#fff; border-color:transparent; border-radius:999px; box-shadow:none;}
+body.skin-on .pill:hover, body.skin-on .btn.primary:hover {background:#0647b1; color:#fff; filter:none;}
+body.skin-on .chip-btn {border-radius:999px; color:#34445a; background:#eaf0f6; opacity:1;}
+body.skin-on .chip-btn:hover {background:#dfe8f4;}
+body.skin-on .row {animation:oh-card-in .22s cubic-bezier(.2,.7,.2,1) both;}
+body.skin-on .bubble {background:#fff; color:#18212f; border:1px solid #e0e6ee; border-radius:20px; padding:12px 16px; box-shadow:0 3px 12px rgba(28,46,75,.045); line-height:1.65; transition:box-shadow .18s ease; animation:none;}
+body.skin-on .bubble:hover {box-shadow:0 4px 15px rgba(28,46,75,.07); transform:none;}
+body.skin-on .row:not(.self) .bubble {border-bottom-left-radius:8px;}
+body.skin-on .row.self .bubble {background:#0b55cc; color:#fff; border-color:#0b55cc; border-radius:20px 20px 8px 20px; box-shadow:0 4px 12px rgba(11,85,204,.14);}
+body.skin-on .bubble .who {color:#536174; opacity:1;}
+body.skin-on .row.self .bubble .who {color:#fff; opacity:1;}
+body.skin-on .bubble a {color:#084ebd; text-decoration:underline; text-underline-offset:3px;}
+body.skin-on .row.self .bubble a {color:#fff;}
+body.skin-on .bubble.tool {background:#f7f9fc; color:#27394f; border:1px solid #cdd9e8; border-left:3px solid #0b55cc; animation:none;}
+body.skin-on .bubble.tool::before, body.skin-on .bubble.tool::after {content:none; animation:none;}
+body.skin-on .bubble.thinking {background:#eef4ff; color:#25436d; border-color:#c5d7f3; animation:oh-thinking 1.8s ease-in-out infinite;}
+body.skin-on .avatar {background:#e2edff; color:#174b9c; border-radius:10px; box-shadow:none; animation:none;}
+body.skin-on .row.self .avatar {background:#0b55cc; color:#fff;}
+body.skin-on .bubble code {background:#edf1f6; color:#283a53; border-radius:6px;}
+body.skin-on .bubble pre {background:#eef1f6; color:#18212f; border:1px solid #d3dae4; border-radius:14px;}
+body.skin-on .bubble pre code {background:transparent; color:inherit;}
+body.skin-on .row.self .bubble code, body.skin-on .row.self .bubble pre {background:#07439f; color:#fff; border-color:#4380d5;}
+body.skin-on .row.self .bubble pre code {background:transparent;}
+body.skin-on .bubble blockquote {border-left:3px solid #7ba6eb; color:#465870;}
+body.skin-on .row.self .bubble blockquote {border-color:#a7c7ff; color:#fff;}
+body.skin-on .composer {background:transparent; box-shadow:none; border-color:transparent; animation:none;}
+body.skin-on .composer:focus-within {box-shadow:none;}
+body.skin-on .compose-box {background:#fff; border:1px solid #cbd5e2; border-radius:24px; box-shadow:0 6px 24px rgba(28,46,75,.07); padding:12px 14px 10px;}
+body.skin-on .compose-box:focus-within {border-color:#0b55cc; box-shadow:0 0 0 3px rgba(11,85,204,.14),0 6px 24px rgba(28,46,75,.07);}
+body.skin-on #input {color:#18212f;}
+body.skin-on input::placeholder, body.skin-on textarea::placeholder {color:#536174; opacity:1;}
+body.skin-on .mode-pill select {background-color:#edf3fc; color:#174b9c; border:1px solid #afc7eb; border-radius:999px;}
+body.skin-on .model-pill {color:#465870; background:#f0f3f7; border-radius:999px;}
+body.skin-on .model-pill .dot {background:#0b55cc;}
+body.skin-on .send-circle {background:#0b55cc; color:#fff; width:34px; height:34px; box-shadow:none;}
+body.skin-on .send-circle:hover {background:#0647b1; filter:none;}
+body.skin-on .send-circle.stop {background:#b3261e; color:#fff;}
+body.skin-on .send-circle.resume {background:#176b3b; color:#fff;}
+body.skin-on .plus-menu, body.skin-on .popover, body.skin-on .modal {background:#fff; color:#18212f; border:1px solid #d3dae4; border-radius:24px; box-shadow:0 18px 54px rgba(28,46,75,.16);}
+body.skin-on .plus-menu {padding:8px; border-radius:20px;}
+body.skin-on .plus-menu .menu-item {color:#18212f; border-radius:12px;}
+body.skin-on .plus-menu .menu-item:hover {background:#e7edf5;}
+body.skin-on .plus-menu .menu-item:has(input:checked) {color:#0b55cc; background:#edf3ff;}
+body.skin-on .btn {border-radius:999px; background:#edf1f6; color:#29394f; border-color:transparent;}
+body.skin-on .btn:hover {background:#dfe8f4;}
+body.skin-on .btn.danger {background:#fff0ee; color:#a8211a;}
+body.skin-on .modal .foot {border-color:#e1e6ed; background:#f8f9fb;}
+body.skin-on .modal input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), body.skin-on .modal textarea, body.skin-on .modal select, body.skin-on .pop-search {background:#f1f4f8; color:#18212f; border:1px solid #bdc9d9; border-radius:12px;}
+body.skin-on input[type=checkbox], body.skin-on input[type=radio], body.skin-on input[type=range] {accent-color:#0b55cc;}
+body.skin-on select option {background:#fff; color:#18212f;}
+body.skin-on .toolcard {background:#f8faff; color:#27394f; border:1px solid #cdd9e8; border-radius:16px; box-shadow:none;}
+body.skin-on .toolcard.runcard > .tbody {max-height:none; overflow:visible;}
+body.skin-on details.runwrap {color:#344c6c;}
+body.skin-on .acts button, body.skin-on .pop-x {color:#536174;}
+body.skin-on .acts button:hover, body.skin-on .pop-x:hover {background:#e7edf5; color:#18212f;}
+body.skin-on #statusLine, body.skin-on #toolBar {color:#536174;}
+body.skin-on button {transition:background-color .18s ease,box-shadow .18s ease,transform .14s ease;}
+body.skin-on button:hover {transform:none;}
+body.skin-on button:active {transform:scale(.98);}
+body.skin-on button:focus-visible, body.skin-on input:focus-visible, body.skin-on select:focus-visible, body.skin-on textarea:focus-visible, body.skin-on summary:focus-visible {outline:2px solid #0b55cc; outline-offset:3px;}
+body.skin-on button:disabled {opacity:1; color:#5d6878; background:#e6eaf0; box-shadow:none; cursor:default;}
+body.skin-on .row.self .bubble ::selection {background:#dceaff; color:#18212f;}
+body.skin-on ::selection {background:#c9ddff; color:#18212f;}
+body.skin-on ::-webkit-scrollbar {width:7px; height:7px;}
+body.skin-on ::-webkit-scrollbar-thumb {background:#b5c0cf; border-radius:999px;}
+body.skin-on ::-webkit-scrollbar-thumb:hover {background:#7e8da3;}
+@keyframes oh-card-in {from {opacity:0; transform:translateY(5px);} to {opacity:1; transform:none;}}
+@keyframes oh-thinking {0%,100% {box-shadow:0 0 0 0 rgba(11,85,204,0);} 50% {box-shadow:0 0 0 3px rgba(11,85,204,.09);}}
+@media (prefers-reduced-motion:reduce) {
+ body.skin-on *, body.skin-on *::before, body.skin-on *::after {animation:none!important; transition:none!important; scroll-behavior:auto!important;}
+}
+
+/* Dynamic settings and actual composer ID. */
+body.skin-on #composer {background:var(--bg); border-top:0; backdrop-filter:none;}
+body.skin-on .btn.pri {background:#0b55cc; color:#fff; border-color:transparent;}
+body.skin-on .btn.pri:hover {background:#0647b1;}
+body.skin-on .set-tabs {background:#fff; border-color:#e1e6ed; backdrop-filter:none;}
+body.skin-on .set-tabs button {background:#edf1f6; color:#43536a; border-color:transparent; border-radius:999px;}
+body.skin-on .set-tabs button.on {background:#0b55cc; color:#fff; border-color:#0b55cc;}
+body.skin-on .menu {background:#fff; color:#18212f; border:1px solid #d3dae4; border-radius:18px; padding:7px;}
+body.skin-on .menu button {border-radius:11px;}
+body.skin-on .toast {background:#fff; color:#18212f; border-radius:18px;}
+body.skin-on .toast.error {background:#fff3f1; color:#a8211a; border-color:#ca7b75;}
+body.skin-on .hint, body.skin-on .field label {color:#536174; opacity:1;}
+body.skin-on .icon {color:#34445a; opacity:1;}
+body.skin-on .icon.off {color:#647186; opacity:1; background:#edf1f6;}

@@ -1,62 +1,61 @@
-﻿using System.Diagnostics;
+﻿using System;
+using System.Diagnostics;
 using System.IO;
-using System.IO.Compression;
-using System.Reflection;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
-using Microsoft.Win32;
 
 namespace DeepSleepSetup;
 
 public partial class MainWindow : Window
 {
-    private const string AppName = "deepsleep";
-    private const string AppDisplay = "deepsleep AI 助手";
-    /// <summary>安装器版本：从编译期注入的 AssemblyMetadata 读，源头是 src\Directory.Build.props。</summary>
-    private static readonly string AppVersion = ResolveAppVersion();
-    private const string Publisher = "deepsleep";
-    private const string ExeName = "deepsleep.exe";
+    private ReleaseInfo? _info;
+    private CancellationTokenSource? _cts;
 
-    private static string ResolveAppVersion()
-    {
-        try
-        {
-            var meta = typeof(MainWindow).Assembly
-                .GetCustomAttributes<AssemblyMetadataAttribute>()
-                .FirstOrDefault(a => a.Key == "DeepSleepVersion");
-            if (!string.IsNullOrWhiteSpace(meta?.Value)) return meta!.Value!;
-        }
-        catch { /* 读不到就退回程序集版本 */ }
-        var v = typeof(MainWindow).Assembly.GetName().Version;
-        return v is null ? "0.0.0-dev" : v.ToString(3);
-    }
+    /// <summary>--from：跳过探测直接用这个地址。</summary>
+    private string? _forcedUrl;
 
-    private static string DefaultDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                     "Programs", AppName);
+    /// <summary>--pkg：直接用本地 zip，完全不联网。</summary>
+    private string? _localPkg;
 
-    private static string UninstallKey =>
-        @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + AppName;
+    /// <summary>--sha256：配合 --from / --pkg 时强制校验。</summary>
+    private string? _forcedSha;
+
+    /// <summary>--version：配合 --from / --pkg 时显示的版本号。</summary>
+    private string? _forcedVersion;
+
+    private bool _busy;
 
     public MainWindow()
     {
         InitializeComponent();
-        PathBox.Text = DefaultDir;
+
+        // 装过的就用原位置覆盖升级，别让用户又装出第二个
+        string installed = Installer.InstalledDir;
+        PathBox.Text = string.IsNullOrWhiteSpace(installed) ? Installer.DefaultDir : installed;
+
+        Loaded += async (_, __) => await RefreshReleaseAsync().ConfigureAwait(true);
     }
 
     // ---- 界面事件 ----
 
     private void Browse_Click(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFolderDialog
-        {
-            Title = "选择安装位置",
-            InitialDirectory = Directory.Exists(PathBox.Text) ? PathBox.Text : DefaultDir,
-        };
-        if (dlg.ShowDialog(this) == true)
-            PathBox.Text = dlg.FolderName;
+        string start = Directory.Exists(PathBox.Text) ? PathBox.Text : Installer.DefaultDir;
+        string? picked = FolderPicker.Pick(new System.Windows.Interop.WindowInteropHelper(this).Handle, start, "选择安装位置");
+        if (!string.IsNullOrEmpty(picked)) PathBox.Text = picked;
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
+    private void Cancel_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy)
+        {
+            // 安装中「退出」= 取消：先掐掉下载，再关窗
+            try { _cts?.Cancel(); } catch { }
+            return;
+        }
+        Close();
+    }
 
     private async void Install_Click(object sender, RoutedEventArgs e)
     {
@@ -74,271 +73,268 @@ public partial class MainWindow : Window
         }
 
         SetBusy(true);
+        _cts = new CancellationTokenSource();
         try
         {
-            await InstallAsync(target, DesktopChk.IsChecked == true, true, true);
-            MessageBox.Show(this,
-                $"安装完成！\n\n程序位置：{target}\n用户数据：{Path.Combine(target, "data")}\n\n" +
-                "首次使用请在设置里填写自己的 API Key，或启用本地 Ollama 模型。",
-                "安装完成", MessageBoxButton.OK, MessageBoxImage.Information);
-            if (LaunchChk.IsChecked == true)
-                Process.Start(new ProcessStartInfo(Path.Combine(target, ExeName)) { WorkingDirectory = target, UseShellExecute = true });
-            Close();
+            await InstallFromUiAsync(target, _cts.Token).ConfigureAwait(true);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "已取消";
+            SpeedText.Text = "";
+            Bar.Value = 0;
+            SetBusy(false);
+            return;
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, "安装失败：\n" + ex.Message, "安装失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            Bar.Value = 0;
+            StatusText.Text = "安装失败";
+            SpeedText.Text = "";
             SetBusy(false);
+            MessageBox.Show(this, "安装失败：" + Environment.NewLine + Environment.NewLine + ex.Message,
+                            "安装失败", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
         }
+
+        SetBusy(false);
+        MessageBox.Show(this,
+            "安装完成！" + Environment.NewLine + Environment.NewLine +
+            "程序位置：" + target + Environment.NewLine +
+            "用户数据：" + Path.Combine(target, "data") + Environment.NewLine + Environment.NewLine +
+            "首次使用请在设置里填写自己的 API Key，或启用本地 Ollama 模型。",
+            "安装完成", MessageBoxButton.OK, MessageBoxImage.Information);
+
+        if (LaunchChk.IsChecked == true)
+            StartApp(target);
+        Close();
     }
 
     private void SetBusy(bool busy)
     {
+        _busy = busy;
         InstallBtn.IsEnabled = !busy;
-        CancelBtn.IsEnabled = !busy;
         BrowseBtn.IsEnabled = !busy;
         PathBox.IsEnabled = !busy;
         DesktopChk.IsEnabled = !busy;
         LaunchChk.IsEnabled = !busy;
+        CancelBtn.Content = busy ? "取消" : "退出";
     }
 
-    // ---- 静默安装 ----
+    // ---- 查询最新版 ----
 
-    public void RunSilent(string? dir, bool desktop, bool launch, bool registry)
+    private async Task RefreshReleaseAsync()
     {
-        string target = string.IsNullOrWhiteSpace(dir) ? DefaultDir : Path.GetFullPath(dir);
+        if (_localPkg != null)
+        {
+            PkgInfo.Text = "使用本地安装包：" + Path.GetFileName(_localPkg);
+            PkgHint.Text = "不会联网。";
+            return;
+        }
+
         try
         {
-            InstallCore(target, desktop, registry, null);   // 静默模式：同步执行，不依赖 UI 消息循环
+            _info = await ReleaseFeed.ResolveAsync(_forcedUrl, CancellationToken.None).ConfigureAwait(true);
         }
         catch (Exception ex)
         {
-            // 静默安装失败要留下线索：外面（升级脚本 / 界面）只看得到"升级失败"，看不到原因
-            try
-            {
-                string log = Path.Combine(Path.GetTempPath(), "deepsleep-update", "install-error.log");
-                Directory.CreateDirectory(Path.GetDirectoryName(log)!);
-                File.AppendAllText(log, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "静默安装失败：" + ex + Environment.NewLine);
-            }
-            catch { }
-            throw;
+            PkgInfo.Text = "查询发布信息失败：" + ex.Message;
+            return;
         }
-        if (launch)
-            Process.Start(new ProcessStartInfo(Path.Combine(target, ExeName)) { WorkingDirectory = target, UseShellExecute = true });
+
+        if (_info == null)
+        {
+            PkgInfo.Text = "查不到发布信息（网络不通或被挡）。";
+            PkgHint.Text = "可以手动指定安装包：deepsleep-Setup.exe --from <整包地址>，或 --pkg <本地 zip>。";
+            return;
+        }
+
+        string size = _info.Size > 0 ? " · " + HumanSize(_info.Size) : "";
+        string src = _info.Urls.Count > 0 ? " · 优先从 " + Downloader.HostOf(_info.Urls[0]) + " 下载" : "";
+        PkgInfo.Text = "最新版本 " + _info.Version + size + src;
+
+        string installed = Installer.InstalledVersion;
+        PkgHint.Text = string.IsNullOrWhiteSpace(installed)
+            ? "安装包按需下载，装完会按官方 SHA256 校验；下载失败自动换源，支持断点续传。"
+            : "检测到已安装 " + installed + "，本次会覆盖升级，data 里的配置与记录保留。";
     }
 
-    // ---- 安装实现 ----
+    // ---- 主流程 ----
 
-    /// <summary>自解压安装：把安装程序内嵌的 payload.zip 解压到目标目录， 再创建快捷方式、登记卸载信息。</summary>
-    private async Task InstallAsync(string target, bool desktopShortcut, bool registerUninstall, bool reportProgress)
+    private async Task InstallFromUiAsync(string target, CancellationToken ct)
     {
-        IProgress<(double Percent, string Text)> progress = new Progress<(double Percent, string Text)>(p =>
+        var sw = Stopwatch.StartNew();
+
+        if (_info == null)
         {
-            if (!reportProgress) return;
-            Bar.Value = Math.Min(100, p.Percent);
-            StatusText.Text = p.Text;
+            Bar.Value = 1;
+            StatusText.Text = "正在查询最新版本…";
+            _info = await ReleaseFeed.ResolveAsync(_forcedUrl, ct).ConfigureAwait(true);
+            if (_info == null)
+                throw new InvalidOperationException(
+                    "查不到发布信息：网络不通，或者仓库接口被挡住了。" + Environment.NewLine +
+                    "可以手动指定安装包：deepsleep-Setup.exe --from <整包地址>。");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_forcedVersion)) _info.Version = _forcedVersion!;
+        if (!string.IsNullOrWhiteSpace(_forcedSha)) _info.Sha256 = _forcedSha!.ToLowerInvariant();
+
+        // 1) 取包：本地已有就不下
+        string zip;
+        if (_localPkg != null)
+        {
+            if (!File.Exists(_localPkg)) throw new FileNotFoundException("找不到本地安装包：" + _localPkg);
+            zip = _localPkg!;
+            Bar.Value = 80;
+            StatusText.Text = "使用本地安装包…";
+        }
+        else
+        {
+            var dlProgress = new Progress<DownloadProgress>(p =>
+            {
+                Bar.Value = Math.Min(80.0, 1 + p.Percent * 0.79);
+                StatusText.Text = "正在下载 " + p.Source + "（" + p.SourceIndex + "/" + p.SourceCount + "）" +
+                                  (p.Attempt > 1 ? " 第" + p.Attempt + "次" : "") +
+                                  "  " + HumanSize(p.Done) + " / " + HumanSize(p.Total);
+                SpeedText.Text = p.Kbps > 0
+                    ? FormatKbps(p.Kbps) + " · 剩余 " + Eta(p.Total - p.Done, p.Kbps)
+                    : "";
+            });
+
+            zip = await Downloader.DownloadAsync(_info, dlProgress, null, ct).ConfigureAwait(true);
+            Bar.Value = 82;
+            StatusText.Text = "下载完成，校验通过";
+            SpeedText.Text = "用时 " + FormatSpan(sw.Elapsed);
+        }
+
+        // 2) 解压安装
+        var exProgress = new Progress<Installer.ExtractProgress>(p =>
+        {
+            Bar.Value = 82 + Math.Min(16.0, p.Percent * 0.16);
+            StatusText.Text = p.File;
         });
 
-        await Task.Run(() => InstallCore(target, desktopShortcut, registerUninstall, progress));
+        string target2 = target;
+        string ver = _info.Version;
+        await Task.Run(() => Installer.Install(target2, zip, ver,
+                                               DesktopChk.IsChecked == true, true, exProgress), ct)
+                  .ConfigureAwait(true);
+
+        Bar.Value = 100;
+        StatusText.Text = "安装完成";
+        SpeedText.Text = "";
     }
 
-    /// <summary>安装主体（同步）：自解压 → 快捷方式 → 卸载登记。</summary>
-    private static void InstallCore(string target, bool desktopShortcut, bool registerUninstall,
-                                    IProgress<(double Percent, string Text)>? progress)
-    {
-        progress?.Report((2, "正在结束正在运行的程序…"));
-        KillRunningApp(target);
-        ExtractPayload(target, progress);
-        progress?.Report((92, "正在创建快捷方式…"));
-        CreateShortcuts(target, desktopShortcut);
+    // ---- 静默安装（OTA / 脚本用）----
 
-        progress?.Report((97, "正在登记卸载信息…"));
-        if (registerUninstall) RegisterUninstallEntry(target);
-        // 装完就把 .dslt / .dslp 绑到本程序：双击扩展包直接安装，不用等第一次启动
-        RegisterFileAssociations(target);
-        progress?.Report((100, "安装完成"));
-    }
-
-    /// <summary>安装前先把正在跑的 deepsleep 结束掉：exe/dll 还被占用时解压会失败，留下半新半旧的 安装目录（以前升级卡住就是这个）。</summary>
-    private static void KillRunningApp(string target)
+    /// <summary>
+    /// 命令行：--silent [--dir 目录] [--no-desktop] [--no-launch] [--no-registry]
+    ///         [--pkg 本地zip] [--from 地址] [--sha256 摘要] [--version 版本]
+    /// 返回进程退出码：0 成功，非 0 失败（细节写 %TEMP%\deepsleep-update\setup.log）。
+    /// </summary>
+    public int RunSilent(string? dir, bool desktop, bool launch, bool registry,
+                         string? localPkg, string? forcedUrl, string? sha256, string? version)
     {
-        string exe = Path.Combine(target, ExeName);
-        foreach (var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ExeName)))
+        _localPkg = string.IsNullOrWhiteSpace(localPkg) ? null : Path.GetFullPath(localPkg!);
+        _forcedUrl = string.IsNullOrWhiteSpace(forcedUrl) ? null : forcedUrl!.Trim();
+        _forcedSha = sha256;
+        _forcedVersion = version;
+
+        string target = string.IsNullOrWhiteSpace(dir) ? Installer.DefaultDir : Path.GetFullPath(dir!);
+        try
         {
-            try
-            {
-                bool mine = true;
-                try
-                {
-                    string? path = p.MainModule?.FileName;
-                    if (path != null) mine = string.Equals(path, exe, StringComparison.OrdinalIgnoreCase);
-                }
-                catch { }
-                if (!mine) continue;
-                p.Kill();
-                p.WaitForExit(4000);
-            }
-            catch { }
+            // 全程 ConfigureAwait(false)，不会被 UI 上下文卡死
+            RunSilentAsync(target, desktop, registry).GetAwaiter().GetResult();
+            if (launch) StartApp(target);
+            return 0;
         }
-        System.Threading.Thread.Sleep(400);      // 给文件句柄一点释放时间
-    }
-
-    private static void ExtractPayload(string target, IProgress<(double Percent, string Text)>? progress)
-    {
-        var asm = Assembly.GetExecutingAssembly();
-        using Stream? zipStream = asm.GetManifestResourceStream("payload.zip")
-            ?? throw new InvalidOperationException("安装程序损坏：找不到内嵌的程序包。");
-        using var zip = new ZipArchive(zipStream, ZipArchiveMode.Read);
-
-        var entries = zip.Entries.Where(en => !string.IsNullOrEmpty(en.Name)).ToList();
-        if (entries.Count == 0) throw new InvalidOperationException("程序包为空。");
-
-        Directory.CreateDirectory(target);
-        BackupUserConfig(target);          // 覆盖安装前先备份 data\config.json → config.json.bak
-        int done = 0;
-        foreach (var entry in entries)
+        catch (Exception ex)
         {
-            string rel = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
-            string dest = Path.Combine(target, rel);
-
-            // 用户数据保护：data 目录下已存在的文件（配置、对话、记忆、模型）不覆盖
-            bool isUserData = rel.StartsWith("data" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
-            if (isUserData && File.Exists(dest))
-            {
-                done++;
-                continue;
-            }
-
-            string? dir = Path.GetDirectoryName(dest);
-            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            entry.ExtractToFile(dest, overwrite: true);
-
-            done++;
-            if (progress != null && (done % 5 == 0 || done == entries.Count))
-                progress.Report((done * 88.0 / entries.Count, $"正在自解压：{rel}"));
+            Log("静默安装失败：" + ex);
+            return 1;
         }
     }
 
-    /// <summary>覆盖安装前把 data\config.json 备份成 data\config.json.bak。</summary>
-    private static void BackupUserConfig(string target)
+    private async Task RunSilentAsync(string target, bool desktop, bool registry)
+    {
+        var info = _localPkg == null
+            ? await ReleaseFeed.ResolveAsync(_forcedUrl, CancellationToken.None).ConfigureAwait(false)
+            : null;
+
+        if (_localPkg == null && info == null)
+            throw new InvalidOperationException("查不到发布信息，且没有指定本地安装包。");
+
+        if (info != null)
+        {
+            if (!string.IsNullOrWhiteSpace(_forcedVersion)) info.Version = _forcedVersion!;
+            if (!string.IsNullOrWhiteSpace(_forcedSha)) info.Sha256 = _forcedSha!.ToLowerInvariant();
+            Log("准备安装 " + info.Version + "（源：" + (info.Urls.Count > 0 ? info.Urls[0] : "无") + "）");
+        }
+
+        string zip = _localPkg ?? await Downloader
+            .DownloadAsync(info!, null, m => Log(m), CancellationToken.None)
+            .ConfigureAwait(false);
+
+        string ver = info?.Version ?? ReleaseFeed.BuiltVersion;
+        Log("开始解压到 " + target);
+        Installer.Install(target, zip, ver, desktop, registry, null);
+        Log("安装完成：" + target);
+    }
+
+    private static void StartApp(string target)
     {
         try
         {
-            string src = Path.Combine(target, "data", "config.json");
-            if (File.Exists(src)) File.Copy(src, src + ".bak", true);
+            Process.Start(new ProcessStartInfo(Path.Combine(target, Installer.ExeName))
+            {
+                WorkingDirectory = target,
+                UseShellExecute = true,
+            });
         }
-        catch { /* 备份失败不影响安装 */ }
+        catch { }
     }
 
-    private static void CreateShortcuts(string target, bool desktopShortcut)
-    {
-        string exe = Path.Combine(target, ExeName);
-        string startMenu = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), AppDisplay + ".lnk");
-        CreateShortcut(startMenu, exe, target);
-        if (desktopShortcut)
-        {
-            string desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), AppDisplay + ".lnk");
-            CreateShortcut(desktop, exe, target);
-        }
-    }
-
-    /// <summary>用 WScript.Shell（COM 晚绑定）创建 .lnk，避免额外依赖。</summary>
-    private static void CreateShortcut(string linkPath, string target, string workDir)
-    {
-        var shellType = Type.GetTypeFromProgID("WScript.Shell");
-        if (shellType == null) return;
-        object? shell = null;
-        try
-        {
-            shell = Activator.CreateInstance(shellType);
-            if (shell == null) return;
-            object? sc = shellType.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { linkPath });
-            if (sc == null) return;
-            var scType = sc.GetType();
-            scType.InvokeMember("TargetPath", BindingFlags.SetProperty, null, sc, new object[] { target });
-            scType.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, sc, new object[] { workDir });
-            scType.InvokeMember("IconLocation", BindingFlags.SetProperty, null, sc, new object[] { target });
-            scType.InvokeMember("Description", BindingFlags.SetProperty, null, sc, new object[] { AppDisplay });
-            scType.InvokeMember("Save", BindingFlags.InvokeMethod, null, sc, null);
-        }
-        catch
-        {
-            // 快捷方式失败不影响安装主体
-        }
-        finally
-        {
-            if (shell != null) System.Runtime.InteropServices.Marshal.ReleaseComObject(shell);
-        }
-    }
-
-    /// <summary>把 .dslt（自定义工具包）/ .dslp（皮肤包）默认关联到 deepsleep.exe。</summary>
-    private static void RegisterFileAssociations(string target)
+    /// <summary>静默模式的日志：出问题只看得到"升级失败"，看不到原因，所以必须留痕。</summary>
+    private static void Log(string message)
     {
         try
         {
-            string exe = Path.Combine(target, ExeName);
-            if (!File.Exists(exe)) return;
-            var map = new (string Ext, string Cls, string Desc)[]
-            {
-                (".dslt", "deepsleep.tool", "deepsleep 自定义工具"),
-                (".dslp", "deepsleep.skin", "deepsleep 皮肤"),
-            };
-            foreach (var m in map)
-            {
-                using var extKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{m.Ext}", writable: true);
-                extKey?.SetValue("", m.Cls);
-
-                using var clsKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{m.Cls}", writable: true);
-                clsKey?.SetValue("", m.Desc);
-
-                using var cmdKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{m.Cls}\shell\open\command", writable: true);
-                cmdKey?.SetValue("", $"\"{exe}\" --install-ext \"%1\"");
-
-                using var iconKey = Registry.CurrentUser.CreateSubKey($@"Software\Classes\{m.Cls}\DefaultIcon", writable: true);
-                iconKey?.SetValue("", $"\"{exe}\",0");
-            }
-            try { PInvoke_SHChangeNotify(); } catch { }
+            string dir = Path.Combine(Path.GetTempPath(), "deepsleep-update");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(Path.Combine(dir, "setup.log"),
+                DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message + Environment.NewLine);
         }
-        catch
-        {
-            // 关联失败不影响安装，程序启动时还会再试一次
-        }
+        catch { }
     }
 
-    [System.Runtime.InteropServices.DllImport("shell32.dll")]
-    private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+    // ---- 格式化 ----
 
-    private static void PInvoke_SHChangeNotify() => SHChangeNotify(0x08000000, 0x0000, IntPtr.Zero, IntPtr.Zero);
-
-    private static void RegisterUninstallEntry(string target)
+    internal static string HumanSize(long bytes)
     {
-        try
-        {
-            using var key = Registry.CurrentUser.CreateSubKey(UninstallKey, writable: true);
-            if (key == null) return;
-            string exe = Path.Combine(target, ExeName);
-            string uninstScript = Path.Combine(target, "uninstall.ps1");
-            string uninstallString = $"powershell.exe -ExecutionPolicy Bypass -NoProfile -File \"{uninstScript}\"";
+        if (bytes <= 0) return "未知大小";
+        if (bytes >= 1048576L * 1024) return (bytes / 1048576.0 / 1024.0).ToString("0.00") + " GB";
+        if (bytes >= 1048576L) return (bytes / 1048576.0).ToString("0.0") + " MB";
+        if (bytes >= 1024L) return (bytes / 1024.0).ToString("0") + " KB";
+        return bytes + " B";
+    }
 
-            key.SetValue("DisplayName", AppDisplay);
-            key.SetValue("DisplayVersion", AppVersion);
-            key.SetValue("Publisher", Publisher);
-            key.SetValue("InstallLocation", target);
-            key.SetValue("DisplayIcon", exe);
-            key.SetValue("UninstallString", uninstallString);
-            key.SetValue("QuietUninstallString", uninstallString + " -Silent");
-            key.SetValue("NoModify", 1, RegistryValueKind.DWord);
-            key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
-            try
-            {
-                long size = new DirectoryInfo(target).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length);
-                key.SetValue("EstimatedSize", (int)(size / 1024), RegistryValueKind.DWord);
-            }
-            catch { }
-        }
-        catch
-        {
-            // 注册表写入失败不影响安装
-        }
+    private static string FormatKbps(double kbps)
+    {
+        if (kbps >= 1024) return (kbps / 1024.0).ToString("0.0") + " MB/s";
+        return kbps.ToString("0") + " KB/s";
+    }
+
+    private static string Eta(long remainBytes, double kbps)
+    {
+        if (kbps <= 1 || remainBytes <= 0) return "—";
+        double secs = remainBytes / 1024.0 / kbps;
+        if (secs > 3600) return ">1 小时";
+        return FormatSpan(TimeSpan.FromSeconds(secs));
+    }
+
+    private static string FormatSpan(TimeSpan t)
+    {
+        if (t.TotalSeconds < 60) return ((int)t.TotalSeconds) + " 秒";
+        return ((int)t.TotalMinutes) + " 分 " + t.Seconds + " 秒";
     }
 }

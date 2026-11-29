@@ -13,6 +13,13 @@ namespace TrollWrangler;
 
 using TrollWrangler.CoreHost;
 
+/// <summary>任务清单的一条。Status 只有三档：pending（待办）/ active（进行中）/ done（已完成）。</summary>
+public sealed record TodoItem(string Text, string Status)
+{
+    public bool IsDone => Status == "done";
+    public bool IsActive => Status == "active";
+}
+
 /// <summary>智能体消息（多轮上下文用）。Role：user / assistant / tool。</summary>
 public sealed class AgentMessage
 {
@@ -42,7 +49,8 @@ public sealed class AgentMessage
 }
 
 /// <summary>AI 助手核心：类似 Codex / Claude Code 的智能体循环。 通过 JSON 工具调用协议驱动，兼容 DeepSeek API 与本地 Ollama。</summary>
-public sealed class Agent
+/// <remarks>partial：英文提示词单独放在 Agent.PromptEn.cs（Language = en 时整套替换）。</remarks>
+public sealed partial class Agent
 {
     public const string ToolCounter = "以理服人";
     public const string ToolRunCommand = "运行命令";
@@ -72,6 +80,8 @@ public sealed class Agent
     public const string ToolSplit = "拆分任务";
     /// <summary>查 deepsleep 知识库。极速模式刻意不开放：多一次往返 + 长文本会拖慢响应。</summary>
     public const string ToolKnowledge = "查知识库";
+    /// <summary>任务清单：多步任务的进度表，模型自己维护、界面实时打勾。</summary>
+    public const string ToolTodo = "任务清单";
 
     /// <summary>以理服人回怼引擎系统提示（GLM-4-Flash-250414 生成）。</summary>
     public const string CounterSystemPrompt =
@@ -103,6 +113,15 @@ public sealed class Agent
     private readonly Engine _counter;
     private readonly Dictionary<int, List<AgentMessage>> _sessions = new();
     private readonly Dictionary<int, List<AgentMessage>> _archives = new();
+    /// <summary>每个会话的任务清单（多步任务的进度表）。只在内存里：它服务的是「这一轮跑得完」，
+    /// 进程重启后模型自己会按需重建；会话历史里另有工具卡可追。</summary>
+    private readonly Dictionary<int, List<TodoItem>> _todos = new();
+    /// <summary>每个会话的接口用量累计：0=输入 1=输出 2=命中缓存 3=调用次数。界面底部那行 token 用量用它。</summary>
+    private readonly Dictionary<int, long[]> _usage = new();
+    /// <summary>每个会话当前工具调用走哪条通道：native（原生 function calling）/ text（文本 JSON 协议）。</summary>
+    private readonly Dictionary<int, string> _toolChannel = new();
+    /// <summary>走文本协议的原因（原生被拒 / 本机模型 / 没声明工具），显示在角标的悬停提示里。</summary>
+    private readonly Dictionary<int, string> _toolChannelWhy = new();
     private int _counterSid = 900001;
     /// <summary>已启用的 .dslt 自定义工具（由 Kernel 在启动/安装后灌进来）。</summary>
     private List<CustomTool> _customTools = new();
@@ -169,6 +188,13 @@ public sealed class Agent
     /// <summary>自动压缩完成：(会话 id、给用户看的说明、压缩前 token、压缩后 token)。</summary>
     public event Action<int, string, long, long>? ContextCompacted;
 
+    /// <summary>任务清单有变化：(会话 id、最新清单)。界面拿它在输入框上方画进度面板。</summary>
+    public event Action<int, IReadOnlyList<TodoItem>>? TodoChanged;
+
+    /// <summary>取某个会话当前的任务清单（没有就返回空表）。</summary>
+    public IReadOnlyList<TodoItem> TodoOf(int sid)
+        => _todos.TryGetValue(sid, out var list) ? list : Array.Empty<TodoItem>();
+
     /// <summary>极速模式：用更短的提示词与更小的输出预算换取响应速度。</summary>
     public bool FastMode { get; set; } = false;
 
@@ -226,13 +252,77 @@ public sealed class Agent
     /// <summary>临时状态提示（会话 id, 文案），例如「模型 30 秒无响应，已暂停并自动恢复（1/3）」。</summary>
     public event Action<int, string>? StatusNote;
 
+    /// <summary>接口用量快照：本轮 + 本会话累计 + 工具调用通道（原生 / 文本 JSON）。每调一次模型推一次。</summary>
+    public sealed record UsageSnapshot(
+        int Prompt, int Completion, int Cached, long TotalPrompt, long TotalCompletion, long TotalCached,
+        int Calls, bool Reported, string Channel, string ChannelWhy);
+
+    /// <summary>用量变化（会话 id, 快照）。界面底部据此显示 token 用量与工具通道。</summary>
+    public event Action<int, UsageSnapshot>? UsageChanged;
+
+    /// <summary>取某个会话的当前用量（切换会话时界面直接问它，不用等下一次调用）。</summary>
+    public UsageSnapshot UsageFor(int sid)
+    {
+        long[] t;
+        lock (_usage)
+            t = _usage.TryGetValue(sid, out var v) ? (long[])v.Clone() : new long[4];
+        lock (_toolChannel)
+            return new UsageSnapshot(_api.LastPromptTokens, _api.LastCompletionTokens, _api.LastCachedTokens,
+                t[0], t[1], t[2], (int)t[3], _api.UsageReported,
+                _toolChannel.TryGetValue(sid, out var ch) ? ch : "",
+                _toolChannelWhy.TryGetValue(sid, out var why) ? why : "");
+    }
+
+    /// <summary>把这一轮拿到的 usage 记进会话累计（网关没给就只更新通道，不编数字）。</summary>
+    private void RecordApiUsage(int sid)
+    {
+        if (_api.UsageReported)
+            lock (_usage)
+            {
+                if (!_usage.TryGetValue(sid, out var t)) { t = new long[4]; _usage[sid] = t; }
+                t[0] += _api.LastPromptTokens;
+                t[1] += _api.LastCompletionTokens;
+                t[2] += _api.LastCachedTokens;
+                t[3]++;
+            }
+        // 接口这次真的把 tools 拒了：通道立刻改成文本协议，别让角标还写着「原生」
+        if (!_api.NativeToolsAllowed && _toolChannel.TryGetValue(sid, out var cur) && cur == "native")
+            SetToolChannel(sid, "text", _api.NativeToolsWhy);
+        UsageChanged?.Invoke(sid, UsageFor(sid));
+    }
+
+    /// <summary>记录工具调用通道（界面底部角标）。</summary>
+    private void SetToolChannel(int sid, string channel, string why)
+    {
+        bool changed;
+        lock (_toolChannel)
+        {
+            changed = !_toolChannel.TryGetValue(sid, out var old) || old != channel ||
+                      !_toolChannelWhy.TryGetValue(sid, out var ow) || ow != (why ?? "");
+            _toolChannel[sid] = channel;
+            _toolChannelWhy[sid] = why ?? "";
+        }
+        if (changed) UsageChanged?.Invoke(sid, UsageFor(sid));
+    }
+
     private readonly AsyncLocal<int> _sessionContext = new();
     private int _currentSid { get => _sessionContext.Value; set => _sessionContext.Value = value; }
 
     public Agent(Engine counter) => _counter = counter;
 
+    /// <summary>
+    /// 提示词与工具描述的语言：zh（默认）/ en。跟着 AppConfig.Language 走。
+    /// 只影响"模型看到什么"，不影响内部工具名（那些是中文常量，改了全盘对不上）。
+    /// </summary>
+    public string Language { get; private set; } = "zh";
+
+    /// <summary>是否走英文提示词。</summary>
+    private bool En => Language.StartsWith("en", StringComparison.OrdinalIgnoreCase);
+
     public void ApplyConfig(AppConfig cfg)
     {
+        Language = string.IsNullOrWhiteSpace(cfg.Language) ? "zh" : cfg.Language.Trim().ToLowerInvariant();
+
         // 内置免费 Key（网页版同一把）：用户没填自己的 Key、且地址是智谱时自动接上。
         // 只在智谱地址上用 —— 绝不能把这把共用 Key 发到别家平台。
         string freeK = cfg.UseFreeKey ? FreeKey.Value : "";
@@ -305,6 +395,12 @@ public sealed class Agent
         _archives[sid] = new List<AgentMessage>();
     }
 
+    /// <summary>
+    /// 告诉请求层「现在说的是哪个会话」：官方网关按它算未登录额度（5 个会话 × 每会话 10 条）。
+    /// 不设的话所有请求都会落进同一个桶，用户开第二个会话就被挡住。
+    /// </summary>
+    public void SetConvTag(string tag) => _api.ConvTag = tag;
+
     /// <summary>恢复完整历史，归档消息不重复送入活跃上下文。</summary>
     public void RestoreSession(int sid, IEnumerable<AgentMessage> messages)
     {
@@ -335,6 +431,7 @@ public sealed class Agent
     {
         if (_sessions.TryGetValue(sid, out var history)) history.Clear();
         _archives.Remove(sid);
+        if (_todos.Remove(sid)) TodoChanged?.Invoke(sid, Array.Empty<TodoItem>());
     }
 
     /// <summary>截断到最后一个用户消息之后：清掉被中止轮的残留（assistant/tool 尾巴），保留历史对话。</summary>
@@ -403,6 +500,13 @@ public sealed class Agent
         }
         history.Add(new AgentMessage { Role = "user", Content = userText });
         _lastUserInput = userText;              // 给「要不要灌扩展格式规范」判断用
+        // 上一轮的任务清单全部打完了 → 新的一句话是新任务，面板该收起来；
+        // 没打完就留着（用户说「继续」时模型能接着往下走，不用重建清单）。
+        if (_todos.TryGetValue(sid, out var prevTodos) && prevTodos.Count > 0 && prevTodos.All(t => t.IsDone))
+        {
+            _todos.Remove(sid);
+            TodoChanged?.Invoke(sid, Array.Empty<TodoItem>());
+        }
         // 做扩展往往要连着好几轮（写清单 → 写脚本 → 打包 → 修 bug），
         // 只在首轮匹配但下一轮说「继续」就没规范了，模型容易把字段写歪。
         if (WantsExtension(userText)) _extHoldTurns = 6;
@@ -776,6 +880,56 @@ public sealed class Agent
                 continue;
             }
 
+            // ---- 互不依赖的只读工具：并发执行 ----
+            // 模型最常发的批量调用就是「同时读几个文件 / 同时抓几个网页」，串行跑等于把 N 次往返叠起来。
+            // 这里只放**不写盘、不改界面状态**的工具；写文件、跑命令、生成媒体仍走下面的串行分支 ——
+            // 那些的副作用顺序用户看得见，并发会把执行顺序打乱。
+            if (calls.Count > 1 && calls.TrueForAll(c => ParallelTool(c.Name)))
+            {
+                foreach (var c in calls) ToolStarted?.Invoke(sid, c.Name);
+                var jobs = new Task<string>[calls.Count];
+                for (int i = 0; i < calls.Count; i++)
+                {
+                    var c = calls[i];
+                    jobs[i] = ExecuteToolAsync(c.Name, c.Args, sid, ct);
+                }
+                try
+                {
+                    await Task.WhenAll(jobs);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    for (int j = 0; j < calls.Count; j++)
+                        history.Add(new AgentMessage
+                        {
+                            Role = "tool", Meta = calls[j].Name, Content = "（执行被用户停止，未完成，可在恢复后继续）",
+                            ToolCallId = calls[j].Native ? calls[j].Id : null,
+                            ToolName = calls[j].Native ? calls[j].NativeName : null,
+                        });
+                    LastRunStopped = true;
+                    return "（已停止）";
+                }
+                catch { /* 某一条失败不影响其它：下面逐条取结果，异常变成那一条的工具回执 */ }
+
+                for (int i = 0; i < calls.Count; i++)
+                {
+                    string r;
+                    try { r = jobs[i].Result; }
+                    catch (Exception ex) { r = "工具执行失败：" + ex.Message; }
+                    if (calls[i].Name is ToolSearch or ToolResearch) searched = true;
+                    history.Add(new AgentMessage
+                    {
+                        Role = "tool",
+                        Content = r,
+                        Meta = calls[i].Name,
+                        ToolCallId = calls[i].Native ? calls[i].Id : null,
+                        ToolName = calls[i].Native ? calls[i].NativeName : null,
+                    });
+                    MessageAdded?.Invoke(sid, history[^1]);
+                }
+                continue;
+            }
+
             // 一次收的几个调用挨个执行：互不依赖的活本来就能并排跑，没必要来回多轮
             for (int ci = 0; ci < calls.Count; ci++)
             {
@@ -1012,8 +1166,10 @@ public sealed class Agent
         "安全：工具是本机脚本，别写删除/上传私人文件之类的危险操作；皮肤只能改 CSS。\n";
 
     /// <summary>工具决策阶段的协议。原生 function calling 可用时让模型直接调工具（一次可以多个）， 不可用时退回「只输出 JSON」的文本协议（老网关、本地小模型都靠这条兜底）。</summary>
-    private static string ToolDecisionPrompt(bool native)
+    private string ToolDecisionPrompt(bool native)
     {
+        if (En) return ToolDecisionPromptEn(native);
+
         if (native)
             return
                 "\n\n【工具决策阶段 · 原生工具调用】\n" +
@@ -1071,8 +1227,10 @@ public sealed class Agent
         string prompt = BuildModePrompt(phase);
         string custom = (CustomPrompt ?? "").Trim();
         if (custom.Length > 0)
-            prompt = "【初始提示词 · AGENT.md（所有对话共享，只能在设置里修改，优先级最高）】\n" +
-                     custom + "\n\n" + prompt;
+            prompt = (En
+                        ? "[Initial prompt · AGENT.md (shared by all conversations, edited in settings, highest priority)]\n"
+                        : "【初始提示词 · AGENT.md（所有对话共享，只能在设置里修改，优先级最高）】\n")
+                     + custom + "\n\n" + prompt;
         return prompt;
     }
 
@@ -1098,6 +1256,9 @@ public sealed class Agent
 
     private string BuildModePrompt(string phase)
     {
+        // 英文用户整套换掉提示词：中文版里「必须用简体中文回答/思考」这类约束直译过去会自相矛盾
+        if (En) return BuildModePromptEn(phase);
+
         string prompt = (FastMode && RunMode != "chat")
             ? FastModePrompt(phase)
             : RunMode switch
@@ -1123,6 +1284,9 @@ public sealed class Agent
             sb.Append("\n- 抓取网页：参数 {\"网址\":\"https://...\"}。用内置爬虫抓取网页正文（自动去标签、限长 8000 字）。搜索得到链接后需要看原文时使用；若网页抓不到正文，如实说明，不要假装成功。");
             sb.Append("\n- 打开文件：参数 {\"路径\":\"绝对路径\"}。用系统默认程序打开本地文件；" +
                       "可执行文件/脚本也允许打开（打开就是运行它，work 模式下会先请用户确认）。");
+            sb.Append("\n- 任务清单：多步的活（3 步以上、或要连续改好几个文件、跑好几轮工具）**开工前先用它把步骤列出来**，" +
+                      "每做完一步立刻更新状态，界面和后续每轮提示词都要靠它。参数 {\"任务\":[{\"内容\":\"一步要做的事\",\"状态\":\"待办\"}]}，" +
+                      "只改一条用 {\"序号\":2,\"状态\":\"已完成\"}。一句话能答完的事不要建清单。");
         }
         if (!string.IsNullOrWhiteSpace(ExtraPrompt))
             sb.Append("\n\n").Append(ExtraPrompt);
@@ -1156,6 +1320,30 @@ public sealed class Agent
             sb.Append("\n\n【长期记忆】以下是你跨会话保存的关于用户/任务的事实与偏好（序号即「删除记忆」工具的序号）：\n" +
                       mem +
                       "\n\n规则：记忆主要保存长期用户画像、偏好和明确要求记住的事实；禁止保存每轮问答摘要或临时任务流水。相关时直接使用，用户要求遗忘时删除。");
+        string todo = TodoPromptBlock();
+        if (todo.Length > 0) sb.Append("\n\n").Append(todo);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 当前会话的任务清单，喂回系统提示词。
+    /// 放在提示词最末尾有两个原因：长任务里它比任何工具清单都更需要「眼前一亮的在场感」，
+    /// 而且上下文被压缩后系统提示词是唯一还会完整重建的部分 —— 只写进历史消息里，压一次就丢了。
+    /// </summary>
+    private string TodoPromptBlock()
+    {
+        var list = TodoOf(_currentSid);
+        if (list.Count == 0) return "";
+        int done = list.Count(t => t.IsDone);
+        var sb = new StringBuilder();
+        sb.Append(En
+            ? $"[Current task list — yours, also shown live in the UI · {done}/{list.Count} done]\n"
+            : $"【当前任务清单 · {done}/{list.Count} 已完成（你自己维护的，界面同步显示）】\n");
+        sb.Append(RenderTodoList(list)).Append('\n');
+        sb.Append(En
+            ? "Rules: at most one step is 进行中 at a time; update the status the moment a step actually finishes; " +
+              "do not restate this list in your reply."
+            : "规则：同一时刻只留一条「进行中」；某一步真的做完了立刻更新状态；回复里不要复述这份清单。");
         return sb.ToString();
     }
 
@@ -1182,6 +1370,13 @@ public sealed class Agent
         bool native = tools is { Count: > 0 };
         if (native) Log($"原生工具调用：{tools!.Count} 个工具 · 协议 {_api.EffectiveFormat}");
         else if (!string.IsNullOrEmpty(_api.NativeToolsWhy)) Log("原生工具不可用：" + _api.NativeToolsWhy);
+        // 底部角标：这一轮走原生 function calling 还是文本 JSON 协议，连原因一起记下来
+        int sidNow = _currentSid;
+        SetToolChannel(sidNow, native ? "native" : "text",
+            native ? ""
+                   : !string.IsNullOrEmpty(_api.NativeToolsWhy) ? _api.NativeToolsWhy
+                   : Backend is "local" or "llm" ? "本机模型不走 function calling，用文本 JSON 协议"
+                   : "这条线路没有启用原生工具");
         string sys = SystemPromptForMode("decision") + BuildSkillsPrompt(history, injectedSkills) + ToolDecisionPrompt(native);
         // 决策这一轮也会被 max_tokens 截断（模型一口气把整个文件内容塞进参数里就会）：
         // 截断后 JSON 只剩半截、工具根本执行不了，所以这里同样自动续写拼回完整调用。
@@ -1208,7 +1403,8 @@ public sealed class Agent
         // 收尾这一轮不再发 tools，历史里的原生调用也摊平成纯文本：
         // 免得「assistant 带 tool_calls」在不再声明 tools 的请求里被严格网关判成非法请求。
         var msgs = await PrepareModelMessagesAsync(history, ct, plainTools: true);
-        string sys = SystemPromptForMode("final") + BuildSkillsPrompt(history, injectedSkills) + FinalAnswerPrompt;
+        string sys = SystemPromptForMode("final") + BuildSkillsPrompt(history, injectedSkills)
+                   + (En ? FinalAnswerPromptEn : FinalAnswerPrompt);
         return await CallOnceAutoContinueAsync(sys, msgs, ct, onDelta, emitReasoning: true);
     }
 
@@ -1528,6 +1724,8 @@ public sealed class Agent
                     reply = await _api.ChatAsync(system, msgs, ct: ct, maxOut: budget, noThinking: offThinking, tools: tools);
                 }
                 Log($"API 回复长度={reply?.Length ?? 0} 流式增量={any} 超时={_api.TimeoutHit} 原生工具={_api.ToolCalls.Count} LastError={_api.LastError}");
+                // 这一轮接口用量（有的网关不给 usage，那就只更新工具通道）
+                RecordApiUsage(_currentSid);
                 // 这一轮模型没写正文、只发起了工具调用：算成功（reply 给空串，上层看 ToolCalls）
                 if (_api.ToolCalls.Count > 0)
                 {
@@ -2143,7 +2341,7 @@ public sealed class Agent
         ToolSearch, ToolResearch, ToolFetch, ToolRender, ToolImage, ToolVideo, ToolVision,
         ToolBlender, ToolGitHub,
         ToolRemember, ToolForget, ToolInstallExt, ToolMakeExt, ToolComputer,
-        ToolSplit, ToolKnowledge,
+        ToolSplit, ToolKnowledge, ToolTodo,
     };
 
     // ── 原生工具调用（function calling）────────────────────────────────────────
@@ -2216,6 +2414,9 @@ public sealed class Agent
     private const string SchemaKnowledge = """
 {"type":"object","properties":{"主题":{"type":"string","description":"要查的主题或问题"}},"required":["主题"]}
 """;
+    private const string SchemaTodo = """
+{"type":"object","properties":{"任务":{"type":"array","description":"完整清单，整份覆盖旧的（不要只发改动的那一条）","items":{"type":"object","properties":{"内容":{"type":"string","description":"一步要做的事，动词开头、一句话"},"状态":{"type":"string","enum":["待办","进行中","已完成"]}},"required":["内容","状态"]}},"序号":{"type":"integer","description":"只想改一条时用：第几项，从 1 开始"},"状态":{"type":"string","enum":["待办","进行中","已完成"],"description":"配合「序号」改一条的状态"}}}
+""";
     private const string SchemaFreeInput = """
 {"type":"object","properties":{"输入":{"type":"string","description":"交给这个工具处理的输入内容"}},"required":["输入"]}
 """;
@@ -2243,50 +2444,95 @@ public sealed class Agent
             list.Add(new ApiTool { Name = native, Description = desc, ParametersJson = schema });
         }
 
+        // 工具描述发给模型看，跟着 Language 走。中文侧不改，英文侧只换描述、不换工具名和参数名。
+        string D(string zh, string en) => En ? en : zh;
+
         Add("run_command", ToolRunCommand,
-            "在用户电脑上执行一条 " + Platform.ShellName + " 命令并返回输出（最长 10 分钟）。系统操作、安装、跑工具时用。",
+            D("在用户电脑上执行一条 " + Platform.ShellName + " 命令并返回输出（最长 10 分钟）。系统操作、安装、跑工具时用。",
+              "Run a " + Platform.ShellName + " command on the user's machine and return its output (max 10 min). Use for system tasks, installs, CLI tools."),
             SchemaRunCommand);
         Add("run_python", ToolPython,
-            "运行一段 Python 3 脚本并返回输出与报错。批量处理、解析、转换、计算、抓取等杂活用它最省事。",
+            D("运行一段 Python 3 脚本并返回输出与报错。批量处理、解析、转换、计算、抓取等杂活用它最省事。",
+              "Run a Python 3 script and return output plus traceback. The most convenient way to do batch work, parsing, conversion, math or scraping."),
             SchemaRunPython);
         Add("write_file", ToolWriteFile,
-            "写入或覆盖一个文本文件（必须用绝对路径）。长文件请分段写入或改用 Python 脚本生成。",
+            D("写入或覆盖一个文本文件（必须用绝对路径）。长文件请分段写入或改用 Python 脚本生成。",
+              "Write or overwrite a text file (absolute path required). For long files, write in parts or generate them with a Python script."),
             SchemaWriteFile);
-        Add("read_file", ToolReadFile, "读取文本文件内容（绝对路径）。", SchemaReadFile);
+        Add("read_file", ToolReadFile,
+            D("读取文本文件内容（绝对路径）。", "Read a text file (absolute path)."), SchemaReadFile);
         Add("open_file", ToolOpenFile,
-            "用系统默认程序打开本地文件；可执行文件/脚本也能打开（等于运行它），别反复调用。", SchemaOpenFile);
+            D("用系统默认程序打开本地文件；可执行文件/脚本也能打开（等于运行它），别反复调用。",
+              "Open a local file with the system default app. Executables and scripts will run — do not call repeatedly."),
+            SchemaOpenFile);
         Add("web_search", ToolSearch,
-            "联网搜索，返回标题/链接/摘要。查价格、查资料、找最新信息时优先用；它已内置爬虫，不要用 curl 代替。",
+            D("联网搜索，返回标题/链接/摘要。查价格、查资料、找最新信息时优先用；它已内置爬虫，不要用 curl 代替。",
+              "Search the web; returns titles, links and snippets. Use it for anything current — it has a built-in crawler, never substitute curl."),
             SchemaSearch);
         Add("deep_research", ToolResearch,
-            "多轮子查询 + 抓多篇网页正文 + 汇总成带来源的 Markdown 研究报告（自动存盘）。用户说「调研 / 全面了解 / 整理报告」时用，耗时较长。",
+            D("多轮子查询 + 抓多篇网页正文 + 汇总成带来源的 Markdown 研究报告（自动存盘）。用户说「调研 / 全面了解 / 整理报告」时用，耗时较长。",
+              "Multi-round search + several full-page reads → a sourced Markdown report saved to disk. Use when the user asks for research or a report; it takes a while."),
             SchemaResearch);
-        Add("fetch_url", ToolFetch, "抓取指定网页并提取正文（自动去标签、限长）。", SchemaFetch);
+        Add("fetch_url", ToolFetch,
+            D("抓取指定网页并提取正文（自动去标签、限长）。",
+              "Fetch a page and extract its main text (tags stripped, length capped)."), SchemaFetch);
         Add("render_page", ToolRender,
-            "用本机浏览器无头把网页或一段 HTML 渲染成 PNG，返回图片路径。页面靠 JS 画出来（图表/Canvas/SPA）时用。",
+            D("用本机浏览器无头把网页或一段 HTML 渲染成 PNG，返回图片路径。页面靠 JS 画出来（图表/Canvas/SPA）时用。",
+              "Render a URL or HTML snippet to PNG with the local headless browser; returns the image path. Use when the page is drawn by JS (charts, canvas, SPA)."),
             SchemaRender);
         Add("generate_image", ToolImage,
-            "调用文生图模型生成图片并保存到本地，返回路径。用户要画图/配图/图标/海报时用。", SchemaImage);
+            D("调用文生图模型生成图片并保存到本地，返回路径。用户要画图/配图/图标/海报时用。",
+              "Generate an image from a text prompt, save it locally and return the path. Use whenever visuals are needed."),
+            SchemaImage);
         Add("generate_video", ToolVideo,
-            "调用文生视频模型生成一段短视频（异步，通常 30~120 秒），保存到本地并返回路径。", SchemaVideo);
+            D("调用文生视频模型生成一段短视频（异步，通常 30~120 秒），保存到本地并返回路径。",
+              "Generate a short video from a text prompt (async, usually 30-120 s), save it locally and return the path."),
+            SchemaVideo);
         Add("view_image", ToolVision,
-            "看本地图片：把图片以 base64 附进模型请求，用当前模型识别内容/读文字/检查截图。", SchemaVision);
+            D("看本地图片：把图片以 base64 附进模型请求，用当前模型识别内容/读文字/检查截图。",
+              "Look at a local image: attaches it inline as base64 to the current model to describe it, read text, or check a screenshot."),
+            SchemaVision);
         Add("blender", ToolBlender,
-            "后台运行 Blender Python(bpy) 脚本，做 3D 建模/场景/渲染、导出 GLB/OBJ。", SchemaBlender);
+            D("后台运行 Blender Python(bpy) 脚本，做 3D 建模/场景/渲染、导出 GLB/OBJ。",
+              "Run Blender Python (bpy) scripts headlessly for 3D modeling, scenes, rendering and GLB/OBJ export."),
+            SchemaBlender);
         Add("github", ToolGitHub,
-            "代表用户操作他的 GitHub：读仓库、看 issue、搜索、建 issue。", SchemaGitHub);
+            D("代表用户操作他的 GitHub：读仓库、看 issue、搜索、建 issue。",
+              "Act on the user's GitHub account: read repos, list issues, search, create issues."),
+            SchemaGitHub);
         Add("remember", ToolRemember,
-            "把重要事实或用户偏好写进长期记忆（跨会话有效）。", SchemaRemember);
-        Add("forget", ToolForget, "删除长期记忆里指定序号的一条。", SchemaForget);
-        Add("install_extension", ToolInstallExt, "把用户下载的 .dslt / .dslp 扩展包装进 deepsleep。", SchemaInstallExt);
-        Add("pack_extension", ToolMakeExt, "把目录打成可分发的 .dslt 工具包或 .dslp 皮肤包。", SchemaMakeExt);
+            D("把重要事实或用户偏好写进长期记忆（跨会话有效）。",
+              "Save an important fact or user preference to long-term memory (persists across sessions)."),
+            SchemaRemember);
+        Add("forget", ToolForget,
+            D("删除长期记忆里指定序号的一条。", "Delete one long-term memory entry by its index."),
+            SchemaForget);
+        Add("install_extension", ToolInstallExt,
+            D("把用户下载的 .dslt / .dslp 扩展包装进 deepsleep。",
+              "Install a downloaded .dslt / .dslp extension package into deepsleep."),
+            SchemaInstallExt);
+        Add("pack_extension", ToolMakeExt,
+            D("把目录打成可分发的 .dslt 工具包或 .dslp 皮肤包。",
+              "Package a directory into a distributable .dslt tool or .dslp skin."),
+            SchemaMakeExt);
         Add("computer_use", ToolComputer,
-            "操作本机鼠标键盘（截图/点击/输入/按键/滚动），执行后自动截图并读屏，返回界面描述与可点坐标。",
+            D("操作本机鼠标键盘（截图/点击/输入/按键/滚动），执行后自动截图并读屏，返回界面描述与可点坐标。",
+              "Drive the real mouse and keyboard (screenshot/click/type/keys/scroll), then screenshot and read the screen back with clickable coordinates."),
             SchemaComputer);
         Add("split_task", ToolSplit,
-            "把一个复杂任务拆成 2~5 个互相独立的子任务，交给独立子智能体并行执行，最后汇总。",
+            D("把一个复杂任务拆成 2~5 个互相独立的子任务，交给独立子智能体并行执行，最后汇总。",
+              "Split a complex task into 2-5 independent sub-tasks run in parallel by separate sub-agents, then merge their output."),
             SchemaSplit);
-        Add("knowledge_search", ToolKnowledge, "查 deepsleep 自身的知识库（软件规格、用法、扩展格式）。", SchemaKnowledge);
+        Add("knowledge_search", ToolKnowledge,
+            D("查 deepsleep 自身的知识库（软件规格、用法、扩展格式）。",
+              "Query deepsleep's own knowledge base (product spec, usage, extension format)."),
+            SchemaKnowledge);
+        Add("todo_write", ToolTodo,
+            D("维护多步任务的清单：开工前先把步骤列出来，每做完一步立刻更新状态。用户会在对话上方实时看到进度，" +
+              "你自己也会在每轮开头收到当前清单，长任务不会做到一半忘记还剩什么。",
+              "Maintain the checklist for multi-step work: list the steps before starting, then update status after each one. " +
+              "The user sees live progress, and the current list is fed back to you every turn so long tasks never lose track."),
+            SchemaTodo);
 
         // 用户装的 .dslt 自定义工具：名字转成 ASCII，装不上也没关系（中文名在 GPT/Gemini 上会被拒）
         foreach (var t in _customTools)
@@ -2301,6 +2547,14 @@ public sealed class Agent
         }
         return list;
     }
+
+    /// <summary>
+    /// 能不能并发跑：只读、不写盘、不改会话可见状态。
+    /// 判断标准是「两个同批执行时，顺序对用户有没有意义」——读文件、抓网页、搜索、
+    /// 查知识库这几种先后无所谓；写文件、跑命令、生成图片视频、操作电脑必须保序，一律串行。
+    /// </summary>
+    private static bool ParallelTool(string name) =>
+        name is ToolReadFile or ToolFetch or ToolSearch or ToolKnowledge;
 
     /// <summary>自定义工具的原生名：custom_&lt;id&gt;，只留 ASCII 安全字符。</summary>
     private static string CustomNativeName(string id)
@@ -2547,6 +2801,11 @@ public sealed class Agent
             "knowledge" or "knowledge_search" or "search_knowledge" or "kb_search" or "kb"
                 or "查知识库" or "知识库" => ToolKnowledge,
 
+            // 任务清单
+            "todo" or "todos" or "todo_write" or "todowrite" or "write_todo" or "write_todos" or "update_todos"
+                or "task_list" or "tasklist" or "checklist" or "plan_steps"
+                or "任务清单" or "待办" or "计划" or "进度" => ToolTodo,
+
             _ => null,
         };
         if (mapped != null) return mapped;
@@ -2570,7 +2829,7 @@ public sealed class Agent
             ToolComputer => new[] { CapabilityRead, CapabilityWrite, CapabilityCommand, CapabilityComputer },
             ToolRunCommand or ToolPython or ToolBlender => new[] { CapabilityRead, CapabilityWrite, CapabilityCommand },
             ToolSearch or ToolResearch or ToolFetch or ToolRender or ToolGitHub or ToolRemember or ToolForget
-                or ToolSplit or ToolKnowledge => Array.Empty<string>(),
+                or ToolSplit or ToolKnowledge or ToolTodo => Array.Empty<string>(),
             // 自定义工具是本机脚本，未知工具也不能作为安全能力放行。
             _ => new[] { CapabilityRead, CapabilityWrite, CapabilityCommand },
         };
@@ -2665,6 +2924,7 @@ public sealed class Agent
                 ToolSplit => SplitRunner == null
                     ? "「拆分任务」当前不可用（未接入子智能体执行器）。"
                     : await SplitRunner(args.GetRawText(), ct),
+                ToolTodo => TodoTool(args, sid),
                 _ => await CustomOrDefaultAsync(tool, args, sid, ct),
             };
         }
@@ -2868,6 +3128,160 @@ public sealed class Agent
             return "参数错误：序号无效。当前记忆：" + (string.IsNullOrWhiteSpace(Memory.AllText()) ? "（空）" : "\n" + Memory.AllText());
         Log($"已删除记忆 #{n}");
         return $"已删除第 {n} 条记忆。当前共 {Memory.Entries.Count} 条记忆。";
+    }
+
+    // ── 任务清单 ──────────────────────────────────────────────────────────────
+    // 长任务最容易烂在「做到第三步忘了第一步说过什么」上。清单由模型自己维护，
+    // 状态同时喂回系统提示词（每轮都在），界面上实时打勾 —— 三条链路都指同一份数据。
+
+    /// <summary>清单写回：整份替换或只改一条，返回给模型看的进度文本。</summary>
+    private string TodoTool(JsonElement args, int sid)
+    {
+        var list = _todos.TryGetValue(sid, out var cur) ? new List<TodoItem>(cur) : new List<TodoItem>();
+
+        // 形式一：{"序号":2,"状态":"已完成"} —— 只改一条，弱模型最容易写对
+        int index = ReadIndexArg(args);
+        string? patchStatus = GetArg(args, "状态") ?? GetArg(args, "status");
+        if (index > 0 && patchStatus != null)
+        {
+            if (index > list.Count)
+                return $"参数错误：只有 {list.Count} 项，序号 {index} 越界。当前清单：\n" + RenderTodoList(list);
+            string st = NormTodoStatus(patchStatus);
+            list[index - 1] = list[index - 1] with { Status = st };
+            return SaveTodos(sid, list, $"第 {index} 项 → {StatusLabel(st)}");
+        }
+
+        // 形式二：{"任务":[{内容,状态}, ...]} —— 整份覆盖
+        JsonElement arr = default;
+        if (args.ValueKind == JsonValueKind.Object)
+            foreach (string key in new[] { "任务", "todos", "todo", "items", "清单", "steps" })
+                if (args.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.Array) { arr = v; break; }
+
+        if (arr.ValueKind != JsonValueKind.Array)
+            return "参数错误：需要 {\"任务\":[{\"内容\":\"...\",\"状态\":\"待办|进行中|已完成\"}]}，" +
+                   "或者 {\"序号\":2,\"状态\":\"已完成\"} 只改一条。";
+
+        var next = new List<TodoItem>();
+        foreach (var el in arr.EnumerateArray())
+        {
+            if (el.ValueKind == JsonValueKind.String)
+            {
+                string t = (el.GetString() ?? "").Trim();
+                if (t.Length > 0) next.Add(new TodoItem(Clip(t, 200), "pending"));
+                continue;
+            }
+            if (el.ValueKind != JsonValueKind.Object) continue;
+            string text = FirstArg(el, "内容", "text", "content", "task", "标题", "title", "step") ?? "";
+            text = text.Trim();
+            if (text.Length == 0) continue;
+            string st = NormTodoStatus(FirstArg(el, "状态", "status", "state"));
+            next.Add(new TodoItem(Clip(text, 200), st));
+        }
+
+        if (next.Count == 0)
+        {
+            // 传空数组 = 清空清单（任务被取消、或换了个目标）
+            _todos.Remove(sid);
+            TodoChanged?.Invoke(sid, Array.Empty<TodoItem>());
+            return "任务清单已清空。";
+        }
+
+        return SaveTodos(sid, next, null);
+    }
+
+    /// <summary>落盘到内存 + 通知界面，并把进度摘要回给模型。</summary>
+    private string SaveTodos(int sid, List<TodoItem> list, string? what)
+    {
+        // 同一时刻只留一条「进行中」：弱模型经常忘了把上一条收掉，进度面板会同时亮两行
+        if (list.Count(t => t.IsActive) > 1)
+        {
+            int keep = list.FindIndex(t => t.IsActive);
+            for (int i = 0; i < list.Count; i++)
+                if (i != keep && list[i].IsActive) list[i] = list[i] with { Status = "pending" };
+        }
+
+        _todos[sid] = list;
+        try { TodoChanged?.Invoke(sid, list); } catch { }
+
+        int done = list.Count(t => t.IsDone);
+        var sb = new StringBuilder();
+        sb.Append(En ? $"Task list ({done}/{list.Count} done)" : $"任务清单（{done}/{list.Count} 已完成）");
+        if (what != null) sb.Append(En ? $" · {what}" : $" · {what}");
+        sb.Append('\n').Append(RenderTodoList(list));
+
+        var active = list.FirstOrDefault(t => t.IsActive);
+        if (active != null)
+            sb.Append('\n').Append(En ? $"In progress: {active.Text}" : $"进行中：{active.Text}");
+        else if (done < list.Count)
+        {
+            int nextIdx = list.FindIndex(t => !t.IsDone);
+            sb.Append('\n').Append(En
+                ? $"Nothing marked in progress. Mark step {nextIdx + 1} as 进行中 before working on it."
+                : $"当前没有进行中的项。开始下一步前，先把第 {nextIdx + 1} 项标成「进行中」。");
+        }
+        sb.Append('\n').Append(En
+            ? "The user already sees this list — do not repeat it in your reply."
+            : "界面已经显示这份清单，回复里不要再复述。");
+        return sb.ToString();
+    }
+
+    private static string RenderTodoList(IReadOnlyList<TodoItem> list)
+    {
+        var sb = new StringBuilder();
+        for (int i = 0; i < list.Count; i++)
+        {
+            string mark = list[i].Status switch { "done" => "[x]", "active" => "[~]", _ => "[ ]" };
+            sb.Append(i + 1).Append(". ").Append(mark).Append(' ').Append(list[i].Text).Append('\n');
+        }
+        return sb.ToString().TrimEnd('\n');
+    }
+
+    private string StatusLabel(string s) => s switch
+    {
+        "done" => En ? "done" : "已完成",
+        "active" => En ? "in progress" : "进行中",
+        _ => En ? "pending" : "待办",
+    };
+
+    /// <summary>状态归一：模型给中文、英文、甚至 To do / DONE 都得认。</summary>
+    private static string NormTodoStatus(string? raw)
+    {
+        string s = (raw ?? "").Trim().ToLowerInvariant().Trim('[', ']', '（', '）', '(', ')', ' ');
+        if (s.Length == 0) return "pending";
+        if (s is "done" or "completed" or "complete" or "finished" or "ok" or "yes" or "true"
+            or "已完成" or "完成" or "已做完" or "做完" or "好了" or "已办" or "✓" or "x") return "done";
+        if (s is "active" or "in_progress" or "in-progress" or "inprogress" or "doing" or "running" or "current"
+            or "进行中" or "正在做" or "在做" or "开始" or "开始做" or "处理中" or "~") return "active";
+        if (s is "pending" or "todo" or "to do" or "to-do" or "open" or "waiting" or "next"
+            or "待办" or "未开始" or "未完成" or "待处理" or "计划中") return "pending";
+        // 兜底：按关键词猜（顺序要紧，「未完成」必须先于「完成」判掉）
+        if (s.Contains("未完成") || s.Contains("没做") || s.Contains("待")) return "pending";
+        if (s.Contains("完成") || s.Contains("done") || s.Contains("finish")) return "done";
+        if (s.Contains("进行") || s.Contains("doing") || s.Contains("activ")) return "active";
+        return "pending";
+    }
+
+    private static string? FirstArg(JsonElement obj, params string[] names)
+    {
+        foreach (string n in names)
+        {
+            if (obj.TryGetProperty(n, out var v) && v.ValueKind == JsonValueKind.String)
+                return v.GetString();
+        }
+        return null;
+    }
+
+    /// <summary>「序号」可能是数字也可能是字符串，两种都认。</summary>
+    private static int ReadIndexArg(JsonElement args)
+    {
+        if (args.ValueKind != JsonValueKind.Object) return 0;
+        foreach (string key in new[] { "序号", "index", "step", "id" })
+        {
+            if (!args.TryGetProperty(key, out var v)) continue;
+            if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int n)) return n;
+            if (v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out int m)) return m;
+        }
+        return 0;
     }
 
     private async Task<string> CounterTool(JsonElement args, CancellationToken ct)

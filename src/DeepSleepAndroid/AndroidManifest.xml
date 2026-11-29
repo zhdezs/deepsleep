@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!-- 内核与 WebView 都走本机回环，但联网能力（模型 API、账号同步）需要 INTERNET -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+  <!-- allowBackup=false：data 目录里有 API Key 密文和本机解密密钥，
+       备份到云端等于把两者一起打包送出去，宁可让用户重填。 -->
+  <application android:label="deepsleep"
+               android:icon="@mipmap/ic_launcher"
+               android:allowBackup="false"
+               android:fullBackupContent="false"
+               android:usesCleartextTraffic="true"
+               android:networkSecurityConfig="@xml/network_security_config"
+               android:hardwareAccelerated="true"
+               android:largeHeap="true" />
+</manifest>

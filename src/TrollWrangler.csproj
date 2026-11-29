@@ -49,6 +49,16 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 安卓版（src\DeepSleepAndroid）是 net10.0-android 工程，用的是安卓 SDK 的类型，
+         外壳的默认通配符会把它一起编进来，然后满屏「找不到 WebView」——必须排掉。 -->
+    <Compile Remove="DeepSleepAndroid\**" />
+    <Content Remove="DeepSleepAndroid\**" />
+    <None Remove="DeepSleepAndroid\**" />
+    <EmbeddedResource Remove="DeepSleepAndroid\**" />
+    <Page Remove="DeepSleepAndroid\**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="Deepsleep.Core\Deepsleep.Core.csproj" />
   </ItemGroup>
 

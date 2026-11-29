@@ -1,0 +1,24 @@
+using Android.App;
+using Android.Runtime;
+
+namespace DeepSleep.Android;
+
+/// <summary>进程入口：内核尽早开始初始化，Activity 起来时多半已经就绪。</summary>
+[Application(Label = "deepsleep", Theme = "@style/DsTheme")]
+public class App : Application
+{
+    // 没有这个构造函数，Java 侧回传 handle 时激活不了实例（启动即崩）
+    public App(IntPtr handle, JniHandleOwnership transfer) : base(handle, transfer) { }
+
+    public override void OnCreate()
+    {
+        base.OnCreate();
+        Bootstrap.Start(this);
+    }
+
+    public override void OnTerminate()
+    {
+        Bootstrap.Stop();
+        base.OnTerminate();
+    }
+}

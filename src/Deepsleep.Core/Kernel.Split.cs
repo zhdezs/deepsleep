@@ -252,7 +252,7 @@ public sealed partial class Kernel
         };
         sub.ApplyConfig(WorkerCfg);   // Worker 可以单独指定模型（设置里「Worker 模型」）
         sub.Backend = _agent.Backend;
-        sub.MultimodalMain = _config.MultimodalMain;
+        sub.MultimodalMain = EffectiveCfg.MultimodalMain;
         sub.Skills = _agent.Skills;
         // 提示里写清角色与交付要求：子智能体看不到主对话，必须自包含（共享简报由 Router 下发）
         string prompt =

@@ -31,3 +31,6 @@ __pycache__/
 .idea/
 .vs/
 node_modules/
+# ---- 宣传片渲染的中间帧（几百张，随时可重生成）----
+tools/promo/out/
+tools/promo/frames/

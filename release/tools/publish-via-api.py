@@ -17,7 +17,8 @@ REPO_DEFAULT = "zhdezs/deepsleep"
 API = "https://api.github.com"
 TOKEN = ""
 REPO = REPO_DEFAULT
-SKIP_DIRS = {"bin", "obj", "dist", "publish", "package", ".git", "data", "__pycache__"}
+SKIP_DIRS = {"bin", "obj", "dist", "publish", "package", ".git", "data", "__pycache__",
+             "out", "frames", "node_modules"}
 SKIP_NAMES = {"payload.zip"}
 
 

@@ -685,6 +685,14 @@ function init() {
     paintBottomBtn();
   });
   $('#btnBottom').onclick = () => scrollBottom(true);
+  // 手机端：侧栏改成抽屉，点遮罩 / 选会话 / 新建后自动收起
+  const sideBtn = $('#btnSide'), sideMask = $('#sideMask'), sideBox = $('#sidebar');
+  if (sideBtn) sideBtn.onclick = () => document.body.classList.toggle('sb-open');
+  if (sideMask) sideMask.onclick = () => document.body.classList.remove('sb-open');
+  if (sideBox) sideBox.addEventListener('click', ev => {
+    if (ev.target.closest('#convList') || ev.target.closest('#btnNew'))
+      document.body.classList.remove('sb-open');
+  });
   window.addEventListener('beforeunload', () => { try { save(); } catch (e) { } });
   renderAll();
   renderImgs();

@@ -132,9 +132,9 @@ public sealed partial class Kernel
                 StoreProfile(_config.ApiUrl, _config.ApiKey, _config.ApiModel, _config.ApiFormat,
                              PlatformLabelFor(_config.ApiUrl));
                 _config.Save();
-                _engine.ApplyConfig(_config);
+                _engine.ApplyConfig(EffectiveCfg);
                 _agent.ApplyConfig(RouterCfg);
-                _clusterAgent.ApplyConfig(_config);
+                _clusterAgent.ApplyConfig(EffectiveCfg);
             }
         }
 
@@ -245,9 +245,9 @@ public sealed partial class Kernel
             // 清空掉，让下面那次自动拉列表把「第一个」填进来。
             _config.ApiModel = "";
             _config.Save();
-            _engine.ApplyConfig(_config);
+            _engine.ApplyConfig(EffectiveCfg);
             _agent.ApplyConfig(RouterCfg);
-            _clusterAgent.ApplyConfig(_config);
+            _clusterAgent.ApplyConfig(EffectiveCfg);
 
             Emit(new
             {

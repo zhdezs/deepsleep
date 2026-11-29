@@ -91,7 +91,15 @@ public sealed partial class Kernel
             sendLabel = SendLabel(st),
             canRegenerate = st == RunState.Idle,
             status = kind == 2 ? ClusterStatusText() : AgentStatusText(),
+            usage = UsageJson(kind, conv.Sid),
         });
+    }
+
+    /// <summary>一次模型调用结束：把最新 token 用量与工具通道推给界面底部那行。</summary>
+    private void OnAgentUsage(int sid, Agent.UsageSnapshot u)
+    {
+        if (_agentConvs.All(c => c.Sid != sid)) return;   // 子智能体自己的会话不显示在主界面
+        Emit(new { ev = "usage", kind = 0, conv = sid, usage = UsageJson(0, sid) });
     }
 
     // 开关
@@ -162,6 +170,13 @@ public sealed partial class Kernel
 
             bool isUser = m.Role == "user";
             bool isTool = m.Role == "tool";
+            // 任务清单不落气泡：它每次更新都会推一条 todo 事件去画顶部的进度面板，
+            // 再落一张工具卡等于同一件事说两遍（而且一次任务能更新十几遍）。
+            if (isTool && m.Meta == Agent.ToolTodo)
+            {
+                if (GetAgentState(sid) == RunState.Running) AddAgentThinking(sid);
+                return;
+            }
             // 「调用了工具「X」」这句本身不再显示（调了什么下面卡片里写着，说了是重复刷屏）；
             bool isToolCallSay = !isUser && !isTool &&
                                  m.Meta.StartsWith("调用了工具", StringComparison.Ordinal);
@@ -295,6 +310,8 @@ public sealed partial class Kernel
             var conv = _agentConvs.FirstOrDefault(c => c.Sid == sid);
             if (conv == null) return;
             RemoveAgentWorking(sid);
+            // 任务清单一瞬间就跑完，面板自己会动；再闪一下「正在更新任务清单」只是噪音
+            if (tool == Agent.ToolTodo) return;
             // 「深度研究·正在搜索 2/4」这类带进度的工具名：直接把进度文字当状态显示
             string label = tool.StartsWith(Agent.ToolResearch + "·", StringComparison.Ordinal)
                 ? tool[(Agent.ToolResearch.Length + 1)..]
@@ -312,6 +329,7 @@ public sealed partial class Kernel
                 Agent.ToolWriteFile => "正在写入文件",
                 Agent.ToolRemember => "正在记录记忆",
                 Agent.ToolForget => "正在更新记忆",
+                Agent.ToolTodo => "正在更新任务清单",
                 _ => $"正在执行「{tool}」",
             };
             var item = new ChatItem
@@ -445,6 +463,35 @@ public sealed partial class Kernel
         Emit(new { ev = "ctxCompacted", sid, before, after, note });
         Toast(" " + note, "info");
         ScheduleSave();
+    }
+
+    /// <summary>
+    /// 任务清单变了：只推给界面画进度面板，不进对话流。
+    /// 一次多步任务可能更新十几遍，每次都落一张工具卡会把对话刷成流水账。
+    /// </summary>
+    private void OnAgentTodo(int sid, IReadOnlyList<TodoItem> items)
+    {
+        if (_agentConvs.All(c => c.Sid != sid)) return;   // 子智能体/集群的清单不进这个页签
+        Emit(new
+        {
+            ev = "todo", conv = sid,
+            items = items.Select(t => new { text = t.Text, status = t.Status }).ToList(),
+            done = items.Count(t => t.IsDone),
+            total = items.Count,
+        });
+    }
+
+    /// <summary>某个会话当前的任务清单（切会话时一并下发，面板才跟着换而不是停在上一轮）。</summary>
+    private object? TodoPayload(int sid)
+    {
+        var list = _agent.TodoOf(sid);
+        if (list.Count == 0) return null;
+        return new
+        {
+            items = list.Select(t => new { text = t.Text, status = t.Status }).ToList(),
+            done = list.Count(t => t.IsDone),
+            total = list.Count,
+        };
     }
 
     private void OnClusterCompacted(int sid, string note, long before, long after)
@@ -778,7 +825,7 @@ public sealed partial class Kernel
         if (lastUser < 0) return;
         while (conv.Items.Count > lastUser + 1)
             conv.Items.RemoveAt(conv.Items.Count - 1);
-        Emit(new { ev = "conv", tab = _tab, convs = ConvListJson(_tab), conv = ConvJson(conv), items = conv.Items.Select(ItemJson).ToList(), status = StatusJson(_tab) });
+        Emit(new { ev = "conv", tab = _tab, convs = ConvListJson(_tab), conv = ConvJson(conv), items = conv.Items.Select(ItemJson).ToList(), status = StatusJson(_tab), todo = TodoPayload(sid) });
         await RegenerateAgentAsync(sid).ConfigureAwait(false);
     }
 

@@ -82,7 +82,11 @@ const S = {
   tab: 0, conv: null, items: [], convs: [], settings: {},
   prompts: [], clusterTemplates: [], skills: [], state: 'idle', agents: [],
   // versionFull = 版本号 + 内部构建（3.2.3 · nebula.4）；build/code 单独留着给诊断信息用
-  update: null, pet: true, version: '', versionFull: '', build: 0, code: '', host: null
+  update: null, pet: true, version: '', versionFull: '', build: 0, code: '', host: null,
+  // 最后一次状态快照：切语言时要拿它重画状态行（否则得等下一次状态事件才换成新语言）
+  lastStatus: null,
+  // 最后一次用量快照（token + 工具通道）：切语言 / 换会话后重画底部那行
+  usage: null
 };
 const kind = () => (S.tab === 1 ? 2 : 0);
 
@@ -165,7 +169,7 @@ function renderConvs() {
   box.innerHTML = '';
   if (!S.convs.length) {
     const e = document.createElement('div');
-    e.className = 'sysbar'; e.style.margin = '10px auto'; e.textContent = '还没有对话';
+    e.className = 'sysbar'; e.style.margin = '10px auto'; e.textContent = T('还没有对话');
     box.appendChild(e);
   }
   for (const c of S.convs) {
@@ -595,17 +599,92 @@ function scrollBottom(force) {
 function renderStatus(st) {
   if (!st) return;
   S.state = st.state;
-  $('#busy').textContent = st.busy || '';
-  $('#statusLine').textContent = st.status || '';
+  S.lastStatus = st;          // 留一份给切语言时重画
+  // 状态文案是内核发来的中文，这里过一遍字典：命中就换成英文，没命中原样显示
+  $('#busy').textContent = T(st.busy || '');
+  $('#statusLine').textContent = T(st.status || '');
   const b = $('#btnSend');
   // 圆按钮放不下文字，用图标表达状态：运行中=■ 停止，已停=▶ 继续，其余=↑ 发送
   const running = st.state === 'running', stopped = st.state === 'stopped';
   b.textContent = running ? '■' : stopped ? '▶' : '↑';
-  b.title = st.sendLabel ? st.sendLabel + '（Enter）' : '发送（Enter）';
+  b.title = (st.sendLabel ? T(st.sendLabel) : T('发送')) + (window.DS_I18N && DS_I18N.lang === 'en' ? ' (Enter)' : '（Enter）');
   b.className = 'send-circle' + (running ? ' stop' : stopped ? ' resume' : '');
   $('#btnRegen').classList.toggle('off', !st.canRegenerate);
   $('#statusLine').title = st.status || '';
+  if (st.usage) { paintUsage(st.usage); paintChannel(st.usage); }
   requestCtx();   // 每轮状态变化后刷新上下文用量环
+}
+
+// ---------------- 底部 token 用量 / 工具调用通道 ----------------
+// 数字只放「本轮输入 / 输出 + 本会话累计」，其余细节（缓存命中、调用次数、模型名）全塞进 title，
+// 这一行本来就只有 11px，多写两列会跟工具栏抢位置。
+function fmtTok(n) {
+  n = Number(n) || 0;
+  if (n >= 1000000) return (n / 1000000).toFixed(n >= 10000000 ? 0 : 1) + 'M';
+  if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + 'k';
+  return String(n);
+}
+function fmtNum(n) { return (Number(n) || 0).toLocaleString('en-US'); }
+function uiEn() { return !!(window.DS_I18N && DS_I18N.lang === 'en'); }
+
+function paintUsage(u, model) {
+  S.usage = u || null;
+  const el = $('#usageLine');
+  if (!el) return;
+  if (!u) { el.classList.add('hidden'); el.textContent = ''; el.removeAttribute('title'); return; }
+  const total = (u.totalPrompt || 0) + (u.totalCompletion || 0);
+  const any = (u.prompt || 0) + (u.completion || 0) + total > 0;
+  if (!any) {
+    // 网关一个字都没报：写「未上报」而不是 0，0 会让人以为真没花钱
+    if (!u.calls) { el.classList.add('hidden'); el.textContent = ''; el.removeAttribute('title'); return; }
+    el.classList.remove('hidden');
+    el.textContent = uiEn() ? 'tokens n/a' : 'token 未上报';
+    el.title = uiEn() ? 'This endpoint does not return usage for streaming responses.'
+                      : '这条线路的流式响应没有返回 usage，数不出来。';
+    return;
+  }
+  el.classList.remove('hidden');
+  el.textContent = '↑' + fmtTok(u.prompt) + ' ↓' + fmtTok(u.completion) + (total ? ' · Σ' + fmtTok(total) : '');
+  const en = uiEn();
+  const lines = [];
+  lines.push(en
+    ? 'Last call: ' + fmtNum(u.prompt) + ' in · ' + fmtNum(u.completion) + ' out' +
+      (u.cached ? ' · ' + fmtNum(u.cached) + ' cached' : '')
+    : '本轮：输入 ' + fmtNum(u.prompt) + ' · 输出 ' + fmtNum(u.completion) +
+      (u.cached ? ' · 命中缓存 ' + fmtNum(u.cached) : ''));
+  lines.push(en
+    ? 'This chat: ' + fmtNum(u.totalPrompt) + ' in · ' + fmtNum(u.totalCompletion) + ' out · ' +
+      (u.calls || 0) + ' call(s)'
+    : '本会话累计：输入 ' + fmtNum(u.totalPrompt) + ' · 输出 ' + fmtNum(u.totalCompletion) +
+      ' · 共 ' + (u.calls || 0) + ' 次调用');
+  if (!u.reported) lines.push(en ? 'Usage is reported by the endpoint; some gateways omit it.'
+                                : '用量由接口上报，个别网关的流式响应不给 usage。');
+  const m = u.model || model || '';
+  if (m) lines.push(m);
+  el.title = lines.join('\n');
+}
+
+function paintChannel(u) {
+  const el = $('#chanBadge');
+  if (!el) return;
+  u = u || S.usage;
+  const ch = u && u.channel;
+  if (!ch) { el.classList.add('hidden'); el.textContent = ''; el.removeAttribute('title'); return; }
+  el.classList.remove('hidden', 'native', 'text');
+  const en = uiEn();
+  if (ch === 'native') {
+    el.textContent = en ? 'native tools' : '原生工具';
+    el.classList.add('native');
+    el.title = (en ? 'Tool calls use the endpoint\'s native function calling (tool_calls / tool_use / functionCall).'
+                   : '工具调用走接口原生 function calling（tool_calls / tool_use / functionCall）。') +
+               (u.channelWhy ? '\n' + u.channelWhy : '');
+  } else {
+    el.textContent = en ? 'text JSON' : '文本 JSON';
+    el.classList.add('text');
+    el.title = (en ? 'The model is asked for {"tool_call":…} JSON in the reply text and it is parsed locally.'
+                   : '模型按提示词输出 {"tool_call":…} JSON，由本机解析执行（接口不支持原生工具时的退路）。') +
+               (u.channelWhy ? '\n' + u.channelWhy : '');
+  }
 }
 
 // ---------------- 上下文用量环 ----------------
@@ -1051,6 +1130,61 @@ function refreshAgentCard() {
   set('acLog', a.log);
 }
 
+/* ---------------- 任务清单面板 ---------------- */
+/* 数据只从内核来（ev:'todo' / conv 里的 todo）。界面不推断、不打勾：
+   模型说哪一步做完了就是哪一步——这条链路上撒谎的只可能是模型，不是界面。 */
+let todoItems = [];
+let todoCollapsed = false;
+
+function todoSig() { return todoItems.map(t => t.status + ':' + t.text).join('\u0001'); }
+
+function setTodo(payload) {
+  const panel = $('#todoPanel');
+  if (!panel) return;
+  const items = (payload && payload.items) || [];
+  if (!items.length) {
+    todoItems = [];
+    const list = $('#todoList');
+    if (list) { list.innerHTML = ''; list.dataset.sig = ''; }
+    panel.classList.add('hidden');
+    panel.classList.remove('busy');
+    return;
+  }
+  todoItems = items;
+  panel.classList.remove('hidden');
+  panel.classList.toggle('collapsed', todoCollapsed);
+  paintTodo(payload);
+}
+
+function paintTodo(payload) {
+  const items = todoItems;
+  const done = payload && typeof payload.done === 'number'
+    ? payload.done : items.filter(t => t.status === 'done').length;
+  const total = payload && typeof payload.total === 'number' ? payload.total : items.length;
+  const cnt = $('#todoCount'); if (cnt) cnt.textContent = done + '/' + total;
+  const fill = $('#todoBarFill');
+  if (fill) fill.style.width = (total ? Math.round(done / total * 100) : 0) + '%';
+  const panel = $('#todoPanel');
+  if (panel) panel.classList.toggle('busy', items.some(t => t.status === 'active'));
+
+  const list = $('#todoList');
+  if (!list) return;
+  const sig = todoSig();
+  if (list.dataset.sig === sig) return;    // 只改了计数就不重建 DOM（省得动画一直重放）
+  list.dataset.sig = sig;
+  const frag = document.createDocumentFragment();
+  items.forEach(t => {
+    const row = document.createElement('div');
+    row.className = 'todo-row ' + (t.status === 'done' ? 'done' : t.status === 'active' ? 'active' : '');
+    const dot = document.createElement('span'); dot.className = 'tdot';
+    const tx = document.createElement('span'); tx.className = 'ttext'; tx.textContent = t.text || '';
+    row.append(dot, tx);
+    frag.appendChild(row);
+  });
+  list.innerHTML = '';
+  list.appendChild(frag);
+}
+
 /* ---------------- 事件分发 ---------------- */
 function handleEvent(m) {
   switch (m.ev) {
@@ -1078,6 +1212,7 @@ function handleEvent(m) {
       S.convs = m.convs || []; S.conv = m.conv; S.items = m.items || [];
       S.agents = m.agents || [];
       renderConvs(); renderItems(); renderAgents(); renderStatus(m.status);
+      setTodo(m.todo);
       if (S.update) showUpdatePill(S.update);
       document.title = 'deepsleep v' + (S.versionFull || S.version);
       break;
@@ -1097,6 +1232,7 @@ function handleEvent(m) {
       S.agents = m.agents || [];
       renderConvs(); renderItems(); renderAgents();
       if (m.status) renderStatus(m.status);
+      setTodo(m.todo);
       break;
     case 'agents':
       if (m.kind !== 2) break;
@@ -1106,10 +1242,20 @@ function handleEvent(m) {
       refreshAgentCard();
       break;
     case 'add': if (m.kind === kind()) addItem(m.item); break;
+    case 'todo':
+      // 只认当前会话的清单：后台会话（子智能体 / 另一个页签）的进度不该串到眼前
+      if (m.conv == null || !S.conv || m.conv === S.conv.sid) setTodo(m);
+      break;
     case 'delta': updateText(m.conv, m.id, m.text); break;
     case 'msgUpdate': patchItem(m.conv, m); break;
     case 'msgRemove': removeItem(m.conv, m.id); break;
     case 'status': if (m.kind === kind() && (m.conv == null || !S.conv || m.conv === S.conv.sid)) renderStatus(m); break;
+    case 'usage':
+      // 后台会话（子智能体 / 另一个页签）的用量不上底部那一行
+      if (m.kind === kind() && (m.conv == null || !S.conv || m.conv === S.conv.sid)) {
+        paintUsage(m.usage); paintChannel(m.usage);
+      }
+      break;
     case 'theme': setTheme(m.theme); break;
     case 'mode': $('#mode').value = m.mode; break;
     case 'fast': $('#tgFast').checked = !!m.on; break;
@@ -1125,6 +1271,31 @@ function handleEvent(m) {
       toast(m.id ? '皮肤已应用到当前模式' : '已关闭皮肤，恢复当前模式的默认样式');
       break;
     case 'settings': S.settings = m.settings || {}; applySettings(); if (modalName === 'settings') openSettings(m.settings, settingsTab); break;
+    // 混合 Agent：列表 / 账号 / 额度 / 测通结果都由内核推过来，直接把那一页重画
+    case 'hybrid':
+    case 'hybridTest':
+    case 'gatewayUsage':
+      if (m.ev === 'hybrid') { S.hybrid = m; paintLoginBtn(); }
+      else if (m.ev === 'hybridTest') S.hybridTest = m;
+      else S.gatewayUsage = m;
+      if (modalName === 'settings' && settingsTab === 0) openSettings(S.settings, 0);
+      else if (modalName === 'login' && m.ev === 'gatewayUsage') openLogin();
+      break;
+    case 'gatewayAuth':
+      paintLoginBtn();
+      if (modalName === 'login') { if (m.loggedIn) closeModal(); else openLogin(); }
+      else if (m.loggedIn && modalName === 'settings') openSettings(S.settings, 0);
+      break;
+    case 'syncState': {
+      // 只改那一行文字，不重画整页 —— 否则正在输入的框会被清空
+      const when = m.at ? String(m.at).replace('T', ' ').replace('Z', '') : '';
+      S.gatewaySync = m.ok
+        ? ('设置已同步' + (when ? '（' + when + ' UTC）' : '') + (m.message && m.message !== '已同步' && m.message !== '云端设置已恢复' ? ' · ' + m.message : ''))
+        : ('同步失败：' + (m.message || '稍后再试'));
+      const line = document.getElementById('gwSyncLine');
+      if (line) line.textContent = S.gatewaySync;
+      break;
+    }
     case 'apiModels': {
       apiModelList = m.ok ? (m.models || []) : null;
       // 没选过模型时内核会默认用列表第一个（列表已是免费优先排序）。
@@ -1204,11 +1375,11 @@ function handleEvent(m) {
       break;
     case 'workers':
       if (S.settings) S.settings.workers = m.list || [];
-      if (modalName === 'settings' && settingsTab === 3) openSettings(S.settings, 3);
+      if (modalName === 'settings' && settingsTab === 1) openSettings(S.settings, 1);
       break;
     case 'connectors':
       if (S.settings) S.settings.connectors = m.list || [];
-      if (modalName === 'settings' && settingsTab === 3) openSettings(S.settings, 3);
+      if (modalName === 'settings' && settingsTab === 1) openSettings(S.settings, 1);
       break;
     case 'connectorLogin': showConnectorLogin(m); break;
     case 'routeDecision': showRouteDecision(m); break;
@@ -1226,7 +1397,7 @@ function handleEvent(m) {
       break;
     case 'triggers':
       if (S.settings) S.settings.triggers = m.list || [];
-      if (modalName === 'settings' && settingsTab === 3) openSettings(S.settings, 3);
+      if (modalName === 'settings' && settingsTab === 1) openSettings(S.settings, 1);
       break;
     case 'updateLatest': S.update = null; $('#btnUpdate').classList.add('hidden'); toast(m.text); break;
     case 'updateProgress': updateProgress(m.percent, m.status); break;
@@ -1628,7 +1799,7 @@ function renderToolBar() {
   if (!el) return;
   el.textContent = toolBarText();
   el.title = toolBarTitle();
-  el.onclick = () => openSettings(S.settings, 3);
+  el.onclick = () => openSettings(S.settings, 1);
 }
 
 /* 思考强度：档位按钮的高亮跟着内核下发的 settings.reasoning 走，
@@ -1644,8 +1815,39 @@ function paintReasoning(level) {
   if (hint) hint.textContent = ({ off: '关', low: '低', medium: '中', high: '高' })[cur] || '高';
 }
 
+/* 顶栏语言按钮的标签：中文界面显示 EN（点了去英文），英文界面显示「中」 */
+function paintLangBtn() {
+  const b = $('#btnLang');
+  if (!b) return;
+  const en = window.DS_I18N && DS_I18N.lang === 'en';
+  b.textContent = en ? '中' : 'EN';
+  b.title = en ? 'Switch to Chinese / 切回中文' : 'Switch to English / 切换英文';
+}
+
+/* 切完语言只做「回填 + 重绘」，顺序不能反：
+ *   i18n 已经把 data-t / data-tp / data-tt 的静态节点换好（含切回中文的还原），
+ *   但 JS 里用 T() 拼出来的动态文案（状态行、对话列表日期分组、工具条）还得重跑渲染。 */
+function repaintAfterLang() {
+  paintLangBtn();
+  try {
+    if (S.lastStatus) renderStatus(S.lastStatus);
+    if (S.usage) { paintUsage(S.usage); paintChannel(S.usage); }
+    if (S.convs && S.convs.length) renderConvs();
+    renderToolBar();
+  } catch (e) {
+    // 切语言绝不能把界面弄挂：哪块重绘失败就留着旧文字，用户还能继续用
+    if (window.console) console.warn('repaint after language switch failed', e);
+  }
+}
+
 function applySettings() {
   const s = S.settings || {};
+  // 语言要先于其它界面刷新：后面的 renderToolBar / renderModelLabel 都会写入文案
+  if (window.DS_I18N) {
+    const want = String(s.language || 'zh').toLowerCase();
+    if (window.DS_I18N.lang !== (want.indexOf('en') === 0 ? 'en' : 'zh')) window.DS_I18N.setLang(want);
+  }
+  paintLangBtn();
   if ($('#mode') && s.mode) $('#mode').value = s.mode;
   if ($('#tgFast')) $('#tgFast').checked = !!s.fast;
   if ($('#tgLocal')) $('#tgLocal').checked = !!s.local;
@@ -1701,7 +1903,9 @@ function renderModelPicker() {
    以前换模型只能进设置、点「联网获取」、再从下拉里挑 —— 三步而且藏在里面。
    现在顶部就有一个按钮，点开直接搜、直接切；列表没拉过就自动拉一次。 */
 function modelShortName() {
-  const m = String((S.settings || {}).apiModel || '');
+  const st = S.settings || {};
+  // effectiveModel 才是内核真正在用的那个（没填 Key 时是内置「默认」Agent 的模型）
+  const m = String(st.effectiveModel || st.apiModel || '');
   if (!m) return '模型';
   return m.length > 22 ? m.slice(0, 21) + '…' : m;
 }
@@ -1711,7 +1915,7 @@ function renderModelLabel() {
   if (el) el.textContent = modelShortName();
   // 模型名旁边那个图标按名字自动认品牌（gpt / claude / deepseek / glm …），
   // 认不出来就退化成首字母圆标，不会空着。
-  const id = String((S.settings || {}).apiModel || '');
+  const id = String((S.settings || {}).effectiveModel || (S.settings || {}).apiModel || '');
   const box = $('#modelLogo');
   if (box) box.innerHTML = window.DSBrand ? DSBrand.html(id, 'sm') : '';
   const btn = $('#btnModel');
@@ -1792,6 +1996,160 @@ function openModelPicker() {
 }
 
 let settingsTab = 0;   // 设置弹窗记住上次停留的页签
+/* ---------------- 登录 / 注册 ---------------- */
+// 顶栏那个按钮的文字和颜色靠它更新，不重画整个界面
+function paintLoginBtn() {
+  const b = document.getElementById('btnLogin');
+  if (!b) return;
+  const h = S.hybrid || {};
+  // 只领了匿名令牌不等于登录：那种情况按钮还是「登录」，点进去可以升级成账号
+  if (h.bound && h.loggedIn) {
+    const a = (h.account || '已登录').trim();
+    b.textContent = a.length > 20 ? a.slice(0, 19) + '…' : a;
+    b.classList.add('on');
+    b.dataset.tt = '已登录：' + a + '（点开看额度和设置）';
+  } else {
+    b.textContent = '登录';
+    b.classList.remove('on');
+    b.dataset.tt = '登录 / 注册（邮箱验证码）';
+  }
+}
+
+// 登录弹窗刻意只认右上角的 ×：点遮罩不关、按 Esc 也不关。
+// 登录要收邮件、填验证码，手一滑点到外面弹窗就没了，人会以为根本登不进去。
+function openLogin() {
+  closeModal(true);
+  modalName = 'login';
+  const h = S.hybrid || {};
+
+  const wrap = document.createElement('div');
+  wrap.className = 'backdrop';
+  const m = document.createElement('div');
+  m.className = 'modal login-modal';
+
+  const head = document.createElement('div');
+  head.className = 'login-head';
+  const ttl = document.createElement('h3');
+  ttl.textContent = h.bound ? '账号' : '登录 deepsleep';
+  const x = document.createElement('button');
+  x.type = 'button';
+  x.className = 'modal-x';
+  x.textContent = '×';
+  x.title = '关闭';
+  x.onclick = () => closeModal();
+  head.append(ttl, x);
+  m.appendChild(head);
+
+  const body = document.createElement('div');
+  body.className = 'body';
+  m.appendChild(body);
+
+  // 注意：这里不挂 wrap.onclick —— 点遮罩什么都不做
+  wrap.appendChild(m);
+  const root = document.getElementById('modalRoot');
+  root.innerHTML = '';
+  root.appendChild(wrap);
+  root.classList.add('on');
+
+  const rows = () => { const d = document.createElement('div'); d.className = 'hbtns'; body.appendChild(d); return d; };
+  const btn = (t, fn, pri) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn sm' + (pri ? ' pri' : '');
+    b.textContent = t;
+    b.onclick = fn;
+    return b;
+  };
+  const inp = (ph, type, id, max) => {
+    const i = document.createElement('input');
+    i.className = 'hin';
+    i.placeholder = ph;
+    if (type) i.type = type;
+    if (id) i.id = id;
+    if (max) i.maxLength = max;
+    return i;
+  };
+  const note = (t, cls) => {
+    const d = document.createElement('div');
+    d.className = 'hquota' + (cls ? ' ' + cls : '');
+    d.textContent = t;
+    body.appendChild(d);
+    return d;
+  };
+
+  if (h.bound) {
+    note('已登录：' + (h.account || '未知账号'), 'login-ok');
+    note('额度按这个账号算。换电脑登录同一个账号，设置（模型、供应商、混合 Agent、主题）也会跟过来。');
+    const r = rows();
+    r.appendChild(btn('刷新额度', () => call('gatewayUsage')));
+    r.appendChild(btn('打开设置', () => { closeModal(); openSettings(S.settings, 0); }));
+    r.appendChild(btn('退出登录', () => call('gatewayLogout')));
+    return;
+  }
+
+  note('登录后每天 100 万 token、2 张图，额度跟着账号走，换电脑不丢。不登录也能用：5 个会话、每个会话最多 10 条。');
+
+  const r1 = rows();
+  const email = inp('你的邮箱', 'email', 'lgEmail');
+  const send = btn('发送验证码', () => {
+    const v = (email.value || '').trim();
+    if (!v) return toast('先填邮箱。', 'warn');
+    send.disabled = true;
+    send.textContent = '发送中…';
+    call('gatewaySendCode', { email: v });
+    let n = 20;                       // 服务端一分钟一封，这里先挡 20 秒，避免连点
+    const t = setInterval(() => {
+      n--;
+      if (n <= 0) { clearInterval(t); send.disabled = false; send.textContent = '重新发送'; }
+      else send.textContent = n + 's';
+    }, 1000);
+  });
+  r1.appendChild(email);
+  r1.appendChild(send);
+
+  const r2 = rows();
+  const code = inp('邮件里的验证码', 'text', 'lgCode', 8);
+  const doVerify = () => {
+    const e = (email.value || '').trim();
+    const c = (code.value || '').trim();
+    if (!e) return toast('先填邮箱。', 'warn');
+    if (!c) return toast('先填验证码。', 'warn');
+    call('gatewayVerify', { email: e, code: c });
+  };
+  r2.appendChild(code);
+  r2.appendChild(btn('验证码登录', doVerify, true));
+
+  note('验证码 10 分钟内有效；没收到先去垃圾箱看一眼。');
+
+  const sep = document.createElement('div');
+  sep.className = 'login-sep';
+  sep.textContent = '或者用密码登录';
+  body.appendChild(sep);
+
+  const r3 = rows();
+  const pwd = inp('密码', 'password', 'lgPwd');
+  const doPwd = () => {
+    const e = (email.value || '').trim();
+    const p = (pwd.value || '').trim();
+    if (!e) return toast('先填邮箱。', 'warn');
+    if (!p) return toast('先填密码。', 'warn');
+    call('gatewayPasswordLogin', { email: e, password: p });
+  };
+  r3.appendChild(pwd);
+  r3.appendChild(btn('密码登录', doPwd));
+
+  // 回车就能提交：填邮箱按回车是发码，填了码按回车是登录
+  email.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); send.click(); } });
+  code.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter') return;
+    ev.preventDefault();
+    if ((code.value || '').trim()) doVerify(); else send.click();
+  });
+  pwd.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); doPwd(); } });
+
+  note('还没设过密码？先用验证码登录一次，登录后在 设置 → 混合 Agent 里就能设，以后免等邮件。');
+}
+
 function openSettings(fresh, tabIdx) {
   const s = fresh || S.settings || {};
   const body = openModal('settings', '设置', [
@@ -1803,18 +2161,26 @@ function openSettings(fresh, tabIdx) {
   // 一屏塞几十个输入框太难找，按用途分页；页签状态不持久化，默认回到「模型」。
   const tabBar = document.createElement('div');
   tabBar.className = 'set-tabs';
-  const tabNames = ['模型', '图像', '视频', '扩展', '其他'];
+  // 模型配置现在只有一个地方：混合 Agent。原来的「模型 / 图像 / 视频」三页整块折进
+  // 混合 Agent 页底部（它们是「没选中混合 Agent 时」的默认值，不能删，但也不该再占页签）。
+  const tabNames = ['混合 Agent', '扩展', '其他'];
   tabBar.innerHTML = tabNames.map((t, i) =>
     '<button type="button" data-tab="' + i + '">' + t + '</button>').join('');
-  // 页签条和四个页容器要挂在弹窗 body 上（此时 pane 还没定义，别挂错）
+  // 页签条和页容器要挂在弹窗 body 上（此时 pane 还没定义，别挂错）
   body.appendChild(tabBar);
-  const panes = [0, 1, 2, 3, 4].map(() => {
+  const panes = [0, 1, 2].map(() => {
     const d = document.createElement('div');
     d.className = 'set-pane';
     body.appendChild(d);
     return d;
   });
-  let pane = panes[0];
+  // 混合 Agent 的内容先建在一个空容器里，老的模型/图像/视频内容挂在它后面、留在文档里
+  //（必须已经进 DOM：这些页面里到处用 $('#id') 边建边取，脱离文档就全查不到）
+  const hybridHost = document.createElement('div');
+  panes[0].appendChild(hybridHost);
+  const legacy = document.createElement('div');
+  panes[0].appendChild(legacy);
+  let pane = legacy;
   const switchTab = i => {
     panes.forEach((p, k) => p.classList.toggle('on', k === i));
     Array.from(tabBar.children).forEach((b, k) => b.classList.toggle('on', k === i));
@@ -1826,6 +2192,7 @@ function openSettings(fresh, tabIdx) {
   //   而下面整段内容是按 pane = panes[0]/[1]/[2]… 顺序往里塞的 ——
   //   一旦一开始就指向 panes[3]，模型页会被整个塞进「扩展」页（点扩展却看到绑定平台）。
   switchTab(0);
+  pane = legacy;     // switchTab 会把写入指针指到 panes[0]，这里再扳回来
 
   const sect = t => { const d = document.createElement('div'); d.className = 'sect'; d.textContent = t; pane.appendChild(d); };
 
@@ -2165,7 +2532,10 @@ function openSettings(fresh, tabIdx) {
     '拆分出来的每个 Worker 用它自己的模型跑，上下文彼此隔离。默认跟主模型。',
     'worker', s.worker, liveCfg.workerModel);
 
-  pane = panes[1];
+  // 混合 Agent 是模型配置的唯一入口，放最前面
+  buildHybridPane(hybridHost, s);
+
+  pane = legacy;     // 图像 / 视频继续写进折叠区
   // ---- 图像 / 识别 / 视频：都能「选平台 → 绑账号」----
   // 这里不做 OAuth（这几家图片/视频接口都只认 API Key），但把「选平台自动填地址 + 模型」
   // 和「一键复用主账号 Key」做齐了，体验上和主模型的绑定是一回事。
@@ -2245,7 +2615,7 @@ function openSettings(fresh, tabIdx) {
   pane.appendChild(bindMainKey('visionApiKey'));
   pane.appendChild(ck('用户上传的图片自动附带给主模型（图片以 base64 内联发送）', 'multimodalMain', s.multimodalMain));
 
-  pane = panes[2];
+  pane = legacy;
   sect('视频生成（选平台 → 填 Key 即绑定，完全支持自定义 API）');
   pane.appendChild(mediaPlat('video', s.videoApiUrl, 'videoApiUrl', 'videoModel', 'videoPollUrl'));
   pane.appendChild(field('提交地址', 'videoApiUrl', s.videoApiUrl, 'text',
@@ -2257,7 +2627,7 @@ function openSettings(fresh, tabIdx) {
   pane.appendChild(field('模型名', 'videoModel', s.videoModel));
   pane.appendChild(bindMainKey('videoApiKey'));
 
-  pane = panes[3];
+  pane = panes[1];
   sect('连接器（把外部账号接进来）');
   pane.appendChild(hintEl('连上之后 AI 才能代表你去调对应能力。凭据只存在本机 data\\connectors.json，且是 DPAPI + AES-256-GCM 加密后的密文；不进配置文件、不上传。'));
   const connList = s.connectors || [];
@@ -2568,7 +2938,26 @@ function openSettings(fresh, tabIdx) {
   };
   pane.appendChild(instBtn);
 
-  pane = panes[4];
+  pane = panes[2];
+  // 语言放「其他」页第一项：英文用户进来第一眼就能找到切换，不用先翻完中文菜单
+  sect('界面语言 / Language');
+  const langField = document.createElement('div');
+  langField.className = 'field';
+  langField.innerHTML = '<label>界面语言 / Language</label>' +
+    '<select id="setLanguage">' +
+    '<option value="zh">中文</option>' +
+    '<option value="en">English</option>' +
+    '</select>' +
+    '<div class="hint">切换后界面立即变，模型也会改用对应语言的提示词（否则它还会用中文回答）。' +
+    '英文覆盖范围：主界面、菜单、状态提示、系统提示词与工具描述；设置页里的长说明目前仍是中文。</div>';
+  pane.appendChild(langField);
+  $('#setLanguage').value = (String(s.language || 'zh').toLowerCase().indexOf('en') === 0) ? 'en' : 'zh';
+  // 立刻预览：不等保存，选完就能看到界面刷新
+  $('#setLanguage').onchange = e => {
+    if (window.DS_I18N) window.DS_I18N.setLang(e.target.value);
+    repaintAfterLang();
+  };
+
   sect('工具权限 / 能力开关');
   const modeSel = document.createElement('div');
   modeSel.className = 'field';
@@ -2717,10 +3106,365 @@ function openSettings(fresh, tabIdx) {
     pane.appendChild(logBox);
   }
 
+  // 老的「模型 / 图像 / 视频」三页：不再单独占页签，整块折进混合 Agent 页底部。
+  // 它们仍然是「没有选中混合 Agent 时」生效的默认值，所以不能删。
+  if (legacy.children.length) {
+    const fold = document.createElement('div');
+    fold.className = 'hcard fold';
+    fold.style.marginTop = '16px';
+    const head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'fold-head';
+    head.innerHTML = '<span>本机默认模型（没选中混合 Agent 时生效）</span><span class="hint">展开 / 收起</span>';
+    const inner = document.createElement('div');
+    inner.className = 'hidden';
+    inner.appendChild(legacy);
+    head.onclick = () => inner.classList.toggle('hidden');
+    fold.append(head, inner);
+    panes[0].appendChild(fold);
+  }
+
   // 所有内容都塞完了，最后再切到请求的页签。
   // 千万别提前调：switchTab 会改写入指针 pane，早调会把后面的段落写进别的页。
   const wantTab = (typeof tabIdx === 'number') ? tabIdx : settingsTab;
   if (wantTab) switchTab(wantTab);
+}
+
+/* ---------------- 混合 Agent ---------------- */
+// 一套档案配齐六个模型：对话 / 图片识别 / 图片生成 / 视频生成 / 音频识别 / 视频识别。
+// 关键不是「六个模型」，而是它们共用同一条会话历史 —— 换的是绑定，不是引擎。
+const HYBRID_SLOTS = [
+  { k: 'chatModel', n: '对话（主模型）', hint: '收消息、调工具，也默认负责看图' },
+  { k: 'visionModel', n: '图片识别', hint: '留空＝用主模型看' },
+  { k: 'imageModel', n: '图片生成', hint: '留空＝这个 Agent 不会画图' },
+  { k: 'videoModel', n: '视频生成', hint: '留空＝不会生视频（官方默认就没有）' },
+  { k: 'audioModel', n: '音频识别', hint: '留空＝不听语音' },
+  { k: 'videoUnderstandModel', n: '视频识别', hint: '留空＝抽帧后用看图模型兜底' },
+];
+
+let hybridEdit = null;   // null＝没在编辑；{}＝新建；否则＝被编辑的那条
+
+function buildHybridPane(pane, s) {
+  const h = S.hybrid || {};
+  const agents = h.agents || s.hybridAgents || [];
+  const activeId = h.active || '';
+  const rp = () => openSettings(S.settings, 0);          // 重画当前页（数据都在内核）
+  if (!S.hybrid) call('hybridList');
+
+  const addSect = t => {
+    const d = document.createElement('div');
+    d.className = 'sect';
+    d.textContent = t;
+    pane.appendChild(d);
+  };
+  const mkBtn = (t, fn, pri) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn sm' + (pri ? ' pri' : '');
+    b.textContent = t;
+    b.onclick = fn;
+    return b;
+  };
+
+  // ---- ① 账号：登录只是「额度归属」，不登录也能用 ----
+  addSect('① 官方账号（不登录也能用：5 个会话、每个会话最多 10 条）');
+  const acct = document.createElement('div');
+  acct.className = 'hcard';
+  const row1 = document.createElement('div');
+  row1.className = 'hbtns';
+  if (h.bound) {
+    row1.innerHTML = '<b>' + esc(h.account || '已登录') + '</b><span class="hint">额度按这个账号算，换电脑也一样</span>';
+  } else {
+    row1.innerHTML = '<b>未登录设备</b><span class="hint">登录后额度按邮箱算，换设备不丢</span>';
+  }
+  acct.appendChild(row1);
+
+  if (h.bound) {
+    const btns = document.createElement('div');
+    btns.className = 'hbtns';
+    btns.appendChild(mkBtn('刷新额度', () => call('gatewayUsage')));
+    btns.appendChild(mkBtn('退出登录', () => call('gatewayLogout')));
+    acct.appendChild(btns);
+
+    // 密码：第一次设置时「当前密码」留空；以后改密码必须先填旧的
+    const pwdRow = document.createElement('div');
+    pwdRow.className = 'hbtns';
+    const oldP = document.createElement('input');
+    oldP.type = 'password';
+    oldP.className = 'hin';
+    oldP.placeholder = '当前密码（第一次留空）';
+    const newP = document.createElement('input');
+    newP.type = 'password';
+    newP.className = 'hin';
+    newP.placeholder = '新密码（至少 8 位）';
+    pwdRow.appendChild(oldP);
+    pwdRow.appendChild(newP);
+    pwdRow.appendChild(mkBtn('设置密码', () => {
+      const v = (newP.value || '').trim();
+      if (v.length < 8) return toast('密码至少 8 位。', 'warn');
+      call('gatewaySetPassword', { password: v, oldPassword: (oldP.value || '').trim() });
+      oldP.value = '';
+      newP.value = '';
+    }));
+    acct.appendChild(pwdRow);
+
+    const pwdHint = document.createElement('div');
+    pwdHint.className = 'hquota';
+    pwdHint.textContent = '设了密码以后，换电脑直接用邮箱 + 密码登录，不用再等验证码邮件。';
+    acct.appendChild(pwdHint);
+
+    // ---- 设置同步 ----
+    const syncRow = document.createElement('div');
+    syncRow.className = 'hbtns';
+    syncRow.appendChild(mkBtn('从云端恢复', () => call('syncPull')));
+    syncRow.appendChild(mkBtn('上传到云端', () => call('syncPush')));
+    acct.appendChild(syncRow);
+    const syncLine = document.createElement('div');
+    syncLine.className = 'hquota';
+    syncLine.id = 'gwSyncLine';
+    syncLine.textContent = S.gatewaySync || '换电脑登录同一个账号，设置（模型、供应商、混合 Agent、主题）自动跟过来。';
+    acct.appendChild(syncLine);
+
+    // 密钥同步的前提是「这次会话里输过密码」：同步密钥由密码派生，服务器只存密文
+    const keyLine = document.createElement('div');
+    keyLine.className = 'hquota';
+    keyLine.id = 'gwKeyLine';
+    keyLine.textContent = (S.hybrid && S.hybrid.keySync)
+      ? 'API Key 在本地和设备间都是加密的：用只有你知道的密码派生密钥加密后才上传，服务器只有密文，解不开。'
+      : 'API Key 现在只存在这台电脑上（用 Windows 凭据加密）。想让它跟到别的电脑，请用「密码登录」，或在这里设个密码 —— 加密密钥由密码派生，服务器解不开。';
+    acct.appendChild(keyLine);
+  } else {
+    const row1b = document.createElement('div');
+    row1b.className = 'hbtns';
+    const email = document.createElement('input');
+    email.id = 'gwEmail';
+    email.type = 'email';
+    email.className = 'hin';
+    email.placeholder = '你的邮箱';
+    const send = mkBtn('发送验证码', () => {
+      const e = (email.value || '').trim();
+      if (!e) return toast('先填邮箱。', 'warn');
+      send.disabled = true;
+      send.textContent = '发送中…';
+      call('gatewaySendCode', { email: e });
+      setTimeout(() => { send.disabled = false; send.textContent = '重新发送'; }, 20000);
+    });
+    row1b.appendChild(email);
+    row1b.appendChild(send);
+    acct.appendChild(row1b);
+
+    const row2 = document.createElement('div');
+    row2.className = 'hbtns';
+    const code = document.createElement('input');
+    code.id = 'gwCode';
+    code.className = 'hin';
+    code.placeholder = '邮件里的验证码';
+    code.maxLength = 8;
+    row2.appendChild(code);
+    row2.appendChild(mkBtn('验证码登录', () => {
+      const e = (document.getElementById('gwEmail') || {}).value || '';
+      const c = (code.value || '').trim();
+      if (!e.trim()) return toast('先填邮箱。', 'warn');
+      if (!c) return toast('先填验证码。', 'warn');
+      call('gatewayVerify', { email: e.trim(), code: c });
+    }, true));
+    acct.appendChild(row2);
+
+    // 设过密码的人走这里，不用每次等邮件
+    const row3 = document.createElement('div');
+    row3.className = 'hbtns';
+    const pwd = document.createElement('input');
+    pwd.id = 'gwPwd';
+    pwd.type = 'password';
+    pwd.className = 'hin';
+    pwd.placeholder = '密码（设过密码的用这个）';
+    row3.appendChild(pwd);
+    row3.appendChild(mkBtn('密码登录', () => {
+      const e = (document.getElementById('gwEmail') || {}).value || '';
+      const p = (pwd.value || '').trim();
+      if (!e.trim()) return toast('先填邮箱。', 'warn');
+      if (!p) return toast('先填密码。', 'warn');
+      call('gatewayPasswordLogin', { email: e.trim(), password: p });
+      pwd.value = '';
+    }));
+    acct.appendChild(row3);
+
+    const mailHint = document.createElement('div');
+    mailHint.className = 'hquota';
+    mailHint.textContent = '注意：验证码邮件有可能被归到垃圾邮件，一分钟没收到先去垃圾箱找一眼；验证码 10 分钟内有效。第一次用验证码登录后，可以在设置里设个密码，以后免等邮件。';
+    acct.appendChild(mailHint);
+  }
+
+  // 额度：主模型和 gemini 各 100 万 token 一天，图片 2 张
+  const u = S.gatewayUsage;
+  if (u && u.ok && u.usage && u.usage.usage) {
+    const g = u.usage.usage, lim = u.usage.limits || {};
+    const fmt = n => (n || 0).toLocaleString('zh-CN');
+    const line = document.createElement('div');
+    line.className = 'hquota';
+    line.textContent = '今日已用　主模型 ' + fmt(g.main) + ' / ' + fmt(lim.main || 1000000) +
+      '　·　媒体 ' + fmt(g.media) + ' / ' + fmt(lim.media || 1000000) +
+      '　·　图片 ' + (g.images || 0) + ' / ' + (lim.images || 2);
+    acct.appendChild(line);
+  } else if (u && !u.ok) {
+    const line = document.createElement('div');
+    line.className = 'hquota';
+    line.textContent = '额度没取到：' + (u.message || '稍后再试');
+    acct.appendChild(line);
+  }
+  pane.appendChild(acct);
+
+  // ---- ② 混合 Agent 列表 ----
+  addSect('② 混合 Agent（六个槽位共用同一条会话历史）');
+  const slotHtml = (n, v) => '<span class="hslot"><i>' + n + '</i>' + esc(v || '—') + '</span>';
+
+  agents.forEach(a => {
+    const c = document.createElement('div');
+    c.className = 'hcard' + (a.id === activeId ? ' on' : '');
+    c.innerHTML =
+      '<div class="hline"><b>' + esc(a.name) + '</b>' +
+        (a.builtIn ? '<span class="tag">默认</span>' : '') +
+        (a.id === activeId ? '<span class="tag on">使用中</span>' : '') +
+        (a.advCount ? '<span class="tag">' + a.advCount + ' 个独立接口</span>' : '') +
+        '<span class="hint">' + (a.slots || 0) + '/6 槽位</span></div>' +
+      '<div class="hurl">' + esc(a.apiUrl || '（未填地址）') + '</div>' +
+      '<div class="hslots">' +
+        slotHtml('对话', a.chatModel) + slotHtml('看图', a.visionModel) + slotHtml('画图', a.imageModel) +
+        slotHtml('视频', a.videoModel) + slotHtml('音频', a.audioModel) + slotHtml('看视频', a.videoUnderstandModel) +
+      '</div>';
+
+    const row = document.createElement('div');
+    row.className = 'hbtns';
+    if (a.id !== activeId) row.appendChild(mkBtn('使用它', () => call('hybridSelect', { id: a.id }), true));
+    row.appendChild(mkBtn('测试', () => {
+      S.hybridTest = { id: a.id, pending: true };
+      rp();
+      call('hybridTest', { id: a.id, deep: true });
+    }));
+    if (!a.builtIn) {
+      row.appendChild(mkBtn('编辑', () => { hybridEdit = a; rp(); }));
+      row.appendChild(mkBtn('删除', () => {
+        if (!confirm('删除混合 Agent「' + a.name + '」？')) return;
+        if (hybridEdit && hybridEdit.id === a.id) hybridEdit = null;
+        call('hybridDelete', { id: a.id });
+      }));
+    }
+    c.appendChild(row);
+
+    const t = S.hybridTest && S.hybridTest.id === a.id ? S.hybridTest : null;
+    if (t) {
+      const box = document.createElement('div');
+      box.className = 'htest';
+      box.innerHTML = t.pending
+        ? '<span class="hint">正在测六个槽位（画图那项要十几秒）…</span>'
+        : (t.items || []).map(i =>
+            '<div class="hrow"><span class="' + (i.ok ? 'hok' : 'hbad') + '">' + (i.ok ? '✓' : '✕') + '</span> ' +
+            esc(i.slot) + '　' + esc(i.model) + '　' + i.ms + 'ms' +
+            (i.note && i.note !== '通' ? '　' + esc(i.note) : '') + '</div>').join('');
+      c.appendChild(box);
+    }
+    pane.appendChild(c);
+  });
+
+  // ---- ③ 编辑器（新建 / 编辑）----
+  if (hybridEdit === null) {
+    const add = document.createElement('div');
+    add.className = 'hbtns';
+    add.appendChild(mkBtn('＋ 新建混合 Agent（用别人家的六个模型）', () => { hybridEdit = {}; rp(); }));
+    pane.appendChild(add);
+    return;
+  }
+
+  const a = hybridEdit.id ? hybridEdit : {};
+  const fld = (id, label, val, ph, type) =>
+    '<div class="field"><label>' + label + '</label><input id="' + id + '" type="' + (type || 'text') +
+    '" value="' + esc(val || '') + '" placeholder="' + esc(ph || '') + '"></div>';
+
+  // 每个槽位都能点「高级选项」单独指向别家：填地址 + Key 就覆盖档案级的，留空就沿用。
+  // 有了它，模型配置只在这一个页面里就够了 —— 不用再去「模型 / 图像 / 视频」页各配一遍。
+  const advOf = k => (a.adv && a.adv[k]) || {};
+  const advOn = k => { const v = advOf(k); return !!(v.url || v.hasKey || v.format); };
+  const FORMATS = ['openai', 'anthropic', 'gemini', 'responses'];
+  const slotBlock = sl => {
+    const v = advOf(sl.k);
+    const on = advOn(sl.k);
+    const fmtSel = sl.k === 'chatModel'
+      ? '<select id="hf_' + sl.k + '">' +
+          '<option value="">协议：跟档案（' + esc(a.format || 'openai') + '）</option>' +
+          FORMATS.map(f => '<option value="' + f + '"' + (v.format === f ? ' selected' : '') + '>' + f + '</option>').join('') +
+        '</select>'
+      : '';
+    return '<div class="field slot-fld">' +
+      '<div class="slot-head"><label>' + esc(sl.n) + '</label>' +
+        '<button type="button" class="linkbtn' + (on ? ' on' : '') + '" data-adv="' + sl.k + '">高级选项' +
+        (on ? '<i>●</i>' : '') + '</button></div>' +
+      '<input id="h_' + sl.k + '" type="text" value="' + esc(a[sl.k] || '') + '" placeholder="' + esc(sl.hint) + '">' +
+      '<div class="hadv' + (on ? '' : ' hidden') + '" id="adv_' + sl.k + '">' +
+        '<input id="ha_' + sl.k + '" type="text" value="' + esc(v.url || '') + '" placeholder="单独接口地址（留空＝用上面的端点）">' +
+        '<input id="hk_' + sl.k + '" type="password" value="" placeholder="' +
+          (v.hasKey ? '已保存（尾号 ' + esc(v.keyTail) + '），留空不改' : '单独 API Key（留空＝用上面的）') + '">' +
+        fmtSel +
+        '<div class="hadv-foot"><button type="button" class="btn sm" data-advclear="' + sl.k + '">清空这一项</button>' +
+        '<span class="hint">这个模型单独走另一家：地址 + Key 填这里，留空就沿用档案的。</span></div>' +
+      '</div></div>';
+  };
+
+  const box = document.createElement('div');
+  box.className = 'hcard editing';
+  box.innerHTML =
+    '<div class="hline"><b>' + (a.id ? '编辑「' + esc(a.name) + '」' : '新建混合 Agent') + '</b></div>' +
+    fld('hName', '名称', a.name, '例：某某云') +
+    fld('hUrl', '端点地址（OpenAI 兼容）', a.apiUrl, 'https://host/v1') +
+    fld('hKey', 'API Key', '', a.hasKey ? '已保存（尾号 ' + a.keyTail + '），留空不改' : 'sk-…', 'password') +
+    '<div class="hint" style="margin:12px 0 2px">六个模型槽位 —— 想让某个模型单独走别家，就点它右边的「高级选项」。</div>' +
+    HYBRID_SLOTS.map(slotBlock).join('');
+
+  // 展开 / 收起高级选项、清空某一项（清空要等「保存」才生效）
+  const cleared = {};
+  box.onclick = e => {
+    const t = e.target.closest('[data-adv]');
+    if (t) {
+      const p = document.getElementById('adv_' + t.dataset.adv);
+      if (p) p.classList.toggle('hidden');
+      return;
+    }
+    const c = e.target.closest('[data-advclear]');
+    if (c) {
+      const k = c.dataset.advclear;
+      ['ha_', 'hk_'].forEach(pfx => { const el = document.getElementById(pfx + k); if (el) el.value = ''; });
+      const f = document.getElementById('hf_' + k);
+      if (f) f.value = '';
+      cleared[k] = true;
+      toast('已清空这一项的独立接口，点「保存」生效。');
+    }
+  };
+
+  const row = document.createElement('div');
+  row.className = 'hbtns';
+  row.appendChild(mkBtn('保存', () => {
+    const g = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const agent = {
+      id: a.id || '', name: g('hName'), apiUrl: g('hUrl'), apiKey: g('hKey'), apiFormat: 'openai',
+    };
+    HYBRID_SLOTS.forEach(sl => { agent[sl.k] = g('h_' + sl.k); });
+    // 槽位高级选项：只提交填了东西的；显式点过「清空」的也提交，后端才知道要删
+    agent.adv = {};
+    HYBRID_SLOTS.forEach(sl => {
+      const o = { url: g('ha_' + sl.k), format: g('hf_' + sl.k) };
+      const k = g('hk_' + sl.k);
+      if (k) o.key = k;
+      if (cleared[sl.k]) o.clear = true;
+      if (o.url || o.key || o.format || o.clear) agent.adv[sl.k] = o;
+    });
+    if (!agent.name) return toast('给它起个名字。', 'warn');
+    if (!agent.apiUrl) return toast('端点地址不能空。', 'warn');
+    if (!agent.chatModel) return toast('主模型不能空 —— 其他槽位可以留白。', 'warn');
+    hybridEdit = null;
+    call('hybridSave', { agent });
+  }, true));
+  row.appendChild(mkBtn('取消', () => { hybridEdit = null; rp(); }));
+  box.appendChild(row);
+  pane.appendChild(box);
 }
 
 function saveSettings() {
@@ -2742,6 +3486,7 @@ function saveSettings() {
     return o;
   };
   call('settingsSave', {
+    language: val('setLanguage'),
     router: bindOf('router'), worker: bindOf('worker'),
     blenderPath: val('blenderPath'),
     githubClientId: val('githubClientId'),
@@ -2905,6 +3650,20 @@ function wire() {
   bind('seg', 'onclick', e => { const b = e.target.closest('button'); if (b) call('tab', { tab: +b.dataset.tab }); });
   bind('btnTheme', 'onclick', () => call('setTheme', { theme: document.body.classList.contains('dark') ? 'light' : 'dark' }));
   bind('btnSettings', 'onclick', () => openSettings());
+  // 顶栏账号入口：没登录 → 登录弹窗；已登录 → 直接跳到设置里的账号区
+  bind('btnLogin', 'onclick', () => {
+    if ((S.hybrid || {}).bound) openSettings(S.settings, 0);
+    else openLogin();
+  });
+  // 顶栏语言开关：先本地切（立刻看到效果），再存进 config（下次启动还是这个语言）。
+  // 存储走 settingsSave 只传 language，内核其余字段都有兜底，不会被清空。
+  bind('btnLang', 'onclick', () => {
+    const cur = (window.DS_I18N && DS_I18N.lang === 'en') ? 'en' : 'zh';
+    const next = cur === 'en' ? 'zh' : 'en';
+    if (window.DS_I18N) window.DS_I18N.setLang(next);
+    repaintAfterLang();
+    call('settingsSave', { language: next });
+  });
   bind('btnModel', 'onclick', e => {
     e.stopPropagation();
     // 面板里是完整的模型列表（带搜索），比原来那个弹窗更轻，也不打断会话
@@ -3018,6 +3777,11 @@ function wire() {
   bind('btnClear', 'onclick', () => confirmBox('清空当前对话？',
     '清空后当前对话的消息与上下文都会被删掉，其他对话不受影响。', () => call('clear', { kind: kind() }), '清空'));
   bind('btnBottom', 'onclick', () => scrollBottom(true));
+  bind('todoHead', 'onclick', () => {
+    todoCollapsed = !todoCollapsed;
+    const p = $('#todoPanel');
+    if (p) p.classList.toggle('collapsed', todoCollapsed);
+  });
   const msgs = document.getElementById('msgs');
   if (msgs) msgs.addEventListener('scroll', () => {
     if (selfScroll) { selfScroll = false; paintBottomBtn(); return; }
@@ -3050,6 +3814,8 @@ function wire() {
 }
 
 wire();
+call('hybridList');   // 顶栏「登录 / 账号」要先知道当前有没有登录
+paintLoginBtn();
 requestCtx();   // 首屏就把上下文用量环填上，别等第一次状态推送
 
 /* Windows 版由外壳在导航完成后推 {"ev":"uiReady"}；Photino 没有导航回调，

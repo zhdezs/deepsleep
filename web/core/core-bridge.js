@@ -108,7 +108,11 @@
 
   /* ---------- 页面上的小提示条 ---------- */
   var badge = null;
+  /* 安卓壳（UA 里带 deepsleep-android）自己就是内核，左下角那条「内核已连接」没意义还挡按钮 */
+  var nativeShell = /deepsleep-android/i.test(navigator.userAgent);
+
   function ensureBadge() {
+    if (nativeShell) return { style: {}, set textContent(v) { }, set onclick(v) { } };
     if (badge) return badge;
     badge = document.createElement('div');
     badge.style.cssText = 'position:fixed;left:10px;bottom:10px;z-index:99;font:11.5px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;' +

@@ -108,6 +108,60 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
 .search{width:100%;padding:8px 12px;border-radius:9px;border:1px solid var(--line);
   background:var(--card);color:var(--fg);font-size:13px;margin-bottom:10px}
 .hidden{display:none!important}
+
+/* ===== 移动端（手机 / 安卓） ===== */
+.navlinks{display:contents}
+.burger{display:none}
+.navtog{display:none}
+@media (max-width:900px){
+  .wrap{padding:0 16px}
+  nav .wrap{height:54px;gap:10px;flex-wrap:nowrap}
+  .burger{display:inline-flex;flex-direction:column;justify-content:center;gap:4.5px;
+    width:38px;height:34px;padding:0 9px;border:1px solid var(--line);border-radius:10px;
+    background:var(--card);cursor:pointer;flex:0 0 auto}
+  .burger i{display:block;height:2px;background:var(--fg);border-radius:2px;transition:transform .22s,opacity .18s}
+  .navtog:checked+.burger i:nth-child(1){transform:translateY(6.5px) rotate(45deg)}
+  .navtog:checked+.burger i:nth-child(2){opacity:0}
+  .navtog:checked+.burger i:nth-child(3){transform:translateY(-6.5px) rotate(-45deg)}
+  .navlinks{display:none;position:absolute;left:0;right:0;top:100%;z-index:40;
+    flex-direction:column;gap:0;padding:6px 16px 14px;background:var(--card);
+    border-bottom:1px solid var(--line);box-shadow:0 18px 34px rgba(0,0,0,.16)}
+  .navtog:checked~.navlinks{display:flex}
+  .navlinks .lnk{padding:12px 2px;border-bottom:1px solid var(--line);font-size:14.5px;opacity:1}
+  .navlinks .lnk:last-of-type{border-bottom:0}
+  header.page{padding:30px 0 20px}
+  h1{font-size:26px;letter-spacing:-.3px}
+  .lead{font-size:14px;line-height:1.7}
+  .badge{font-size:11px;margin-bottom:12px}
+  header.page .btn{font-size:13px;padding:9px 14px}
+  .layout{padding:20px 0 44px;gap:18px}
+  .toc{max-height:210px!important;overflow:auto;border-left:0!important;border:1px solid var(--line);
+    border-radius:12px;padding:12px 14px;background:var(--card)}
+  .toc b{margin-bottom:6px;font-size:11.5px}
+  .toc a{font-size:12.5px;padding:2px 0}
+  h2{font-size:21px;padding-bottom:8px}
+  h3{font-size:16px;margin:22px 0 6px}
+  h4{font-size:14px}
+  p,li{font-size:14px;line-height:1.75}
+  ul,ol{padding-left:20px}
+  .sub{font-size:13.5px}
+  pre{font-size:11.5px;padding:12px;border-radius:10px;line-height:1.6}
+  code{font-size:12px;word-break:break-all}
+  table{font-size:12.5px}
+  .tw{overflow-x:auto;-webkit-overflow-scrolling:touch;margin:12px 0}
+  .tw table{min-width:560px;margin:0}
+  th,td{padding:8px 8px}
+  th:first-child,td:first-child{padding-left:0}
+  td{min-width:66px}
+  td code{white-space:nowrap}
+  .card{padding:14px;border-radius:12px}
+  .note,.warn,.ok{font-size:13px;padding:9px 12px}
+  .step div{font-size:13.5px}
+  .flow{font-size:12.5px}
+  .flow .box{padding:8px 11px}
+  section{margin-bottom:36px;scroll-margin-top:62px}
+  footer{font-size:12px;line-height:1.7;padding:24px 0 40px}
+}
 </style>
 </head>
 <body>
@@ -116,10 +170,14 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
   <a class="logo" href="../"><i></i>deepsleep</a>
   <span class="ver">v3.2.4</span>
   <span class="sp"></span>
+  <input type="checkbox" id="navtog" class="navtog">
+  <label class="burger" for="navtog" aria-label="菜单"><i></i><i></i><i></i></label>
+  <div class="navlinks">
   <a class="lnk" href="../#download">下载</a>
   <a class="lnk" href="../#shots">界面</a>
   <a class="lnk" href="../#superagent">架构</a>
   <a class="lnk" href="../">返回首页</a>
+  </div>
 </div></nav>
 
 <header class="page"><div class="wrap">
@@ -178,13 +236,13 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
 <section id="choose">
   <h2>1 · 选哪种形态</h2>
   <p class="sub">同一份内核，四种外壳，按场景挑一个。</p>
-  <table>
+  <div class="tw"><table>
     <tr><th>形态</th><th>适合谁</th><th>能操作文件 / 命令</th><th>安装</th></tr>
     <tr><td><b>桌面客户端</b><br><span class="tag">推荐</span></td><td>日常主力，Windows 或 Linux 桌面</td><td>能</td><td>安装版或便携版</td></tr>
     <tr><td><b>网页版</b></td><td>只想聊天、看图、画图，或公共电脑</td><td>不能，纯前端</td><td>零安装，浏览器打开</td></tr>
     <tr><td><b>内核版 + 网页</b></td><td>不想装完整客户端，或手机遥控本机，或服务器</td><td>能</td><td>解压即用</td></tr>
     <tr><td><b>万能安装程序</b></td><td>给不熟悉命令行的朋友装 Linux 或 macOS</td><td>能</td><td>一个小脚本自动判断平台</td></tr>
-  </table>
+  </table></div>
   <div class="note">桌面客户端自带内核服务。在设置里点一下「超远程提问」，手机在外网也能连回来操控这台电脑，和内核版是同一份实现，功能不缺。</div>
 </section>
 
@@ -193,13 +251,13 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
   <h2>2 · 安装方式</h2>
 
   <h3>Windows 桌面客户端</h3>
-  <table>
+  <div class="tw"><table>
     <tr><th>方式</th><th>文件</th><th>怎么做</th></tr>
     <tr><td><b>安装版</b>（推荐）</td><td><code>deepsleep-Setup.exe</code></td><td>双击，自动装到本机，建开始菜单，写文件关联，支持静默升级</td></tr>
     <tr><td><b>便携版</b></td><td><code>deepsleep-3.2.4-win-x64.zip</code></td><td>解压到任意文件夹，双击 <code>deepsleep.exe</code>。不写注册表，可以放 U 盘</td></tr>
     <tr><td><b>网页版</b></td><td>无需文件</td><td>打开 <a href="../app/">网页版</a></td></tr>
     <tr><td><b>内核版</b></td><td><code>deepsleep-core-3.2.4-win-x64.zip</code></td><td>解压，运行 <code>deepsleep-core.exe</code>，浏览器打开提示的地址</td></tr>
-  </table>
+  </table></div>
   <p>要求 Windows 10 1809 以上或 Windows 11，x64。自包含发布，不用先装 .NET。缺 WebView2 运行时的话，安装程序会引导补装。</p>
 
   <h3 id="install-gitee">Gitee 分片下载与合并</h3>
@@ -216,14 +274,14 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
   <div class="warn">分片缺一片、编号不连续，或者被浏览器改了名字（多了 <code>(1)</code>后缀），合并器会报错并拒绝生成坏文件。按提示改回文件名再试。</div>
 
   <h3 id="install-linux">Linux 与 macOS</h3>
-  <table>
+  <div class="tw"><table>
     <tr><th>系统</th><th>文件 / 命令</th></tr>
     <tr><td>Ubuntu / Debian x64</td><td><code>sudo apt install ./deepsleep_3.2.4_amd64.deb</code>，ARM64 用 <code>_arm64.deb</code></td></tr>
     <tr><td>Fedora / RHEL / openSUSE</td><td><code>sudo dnf install ./deepsleep-3.2.4-1.x86_64.rpm</code>，ARM64 用 <code>aarch64.rpm</code></td></tr>
     <tr><td>任意 Linux（免安装）</td><td>解压 <code>deepsleep-3.2.4-linux-x64.tar.gz</code>，执行 <code>./deepsleep.sh</code>开原生窗口。服务器加 <code>--headless</code>只跑服务</td></tr>
     <tr><td>macOS（Apple / Intel）</td><td>解压 <code>deepsleep-core-3.2.4-osx-arm64.tar.gz</code>或 <code>-osx-x64</code>，执行 <code>./deepsleep.sh</code></td></tr>
     <tr><td>不确定选哪个</td><td>下 <code>deepsleep-universal-3.2.4.zip</code>，里面的脚本会自动识别系统并下载对应包</td></tr>
-  </table>
+  </table></div>
   <p>Linux 的原生窗口需要 <code>libwebkit2gtk-4.1-0</code>。macOS 目前只发内核版，.dmg 已经下线，因为 Apple 芯片上会被 Gatekeeper 判成「已损坏」。</p>
 
   <h3 id="install-core">内核版：只装一个 Core，用浏览器控电脑</h3>
@@ -272,7 +330,7 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
 <!-- 4 -->
 <section id="ui">
   <h2>4 · 界面导览</h2>
-  <table>
+  <div class="tw"><table>
     <tr><th>位置</th><th>作用</th></tr>
     <tr><td>顶栏主题按钮</td><td>切换浅色和深色，整套 CSS 一起换掉，见第 8 节</td></tr>
     <tr><td>顶栏链接按钮</td><td>超级连接：配对码、远程桌面</td></tr>
@@ -288,19 +346,19 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
     <tr><td>右下角工具数</td><td>列出全部内置工具和已安装的自定义工具，点一下跳到设置的扩展页</td></tr>
     <tr><td>过程卡片</td><td>任务完成后把过程折成一张卡，点开能看到完整的工具调用和对话</td></tr>
     <tr><td>桌宠</td><td>可拖动的浮窗，不开主窗口也能派活，右键菜单可以隐藏</td></tr>
-  </table>
+  </table></div>
   <div class="note">快捷键也写在输入框的提示文字里，不用背。</div>
 </section>
 
 <!-- 5 -->
 <section id="modes">
   <h2>5 · 工作模式与极速模式</h2>
-  <table>
+  <div class="tw"><table>
     <tr><th>模式</th><th>行为</th><th>适合</th></tr>
     <tr><td><code>chat</code></td><td>只聊天，不给文件和命令类工具，其余工具都能用</td><td>问答、写作、翻译</td></tr>
     <tr><td><code>work</code>（默认）</td><td>能调全部工具，跑命令和写文件前先确认，确认后 1 小时内同类操作不再问</td><td>日常使用</td></tr>
     <tr><td><code>boom</code></td><td>全自动，命令和文件操作都不问</td><td>信任的环境、批量任务</td></tr>
-  </table>
+  </table></div>
   <h3>极速模式</h3>
   <p>压缩人设，砍掉多余的推理步骤，普通工具照样能调。为了真的快，它不接知识库：不注入目录索引，不列查询工具，误调直接拒绝。</p>
   <div class="grid">
@@ -314,7 +372,7 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
 <section id="tools">
   <h2>6 · 内置工具清单</h2>
   <p class="sub">模型自己判断该用哪个，不用手动点。右下角的工具数可以随时查看全集。</p>
-  <table>
+  <div class="tw"><table>
     <tr><th>类别</th><th>工具</th></tr>
     <tr><td>动手</td><td>运行命令、运行 Python 脚本、读取文件、写入文件、打开文件、操作电脑（鼠标键盘，每步截图交给模型判断）</td></tr>
     <tr><td>信息</td><td>网络搜索、深度研究（多轮搜索、抓正文、出报告）、抓取网页、看图、渲染图片</td></tr>
@@ -322,7 +380,7 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
     <tr><td>连接器</td><td>GitHub（查仓库、搜代码、建 issue），点「用 GitHub 登录」在浏览器授权一次即可，不用手建令牌；Blender（写 bpy 脚本建模，按扩展名导出 .blend、.glb、.gltf、.obj、.stl、.fbx），点「连接」自动找本机 Blender。两个都要在设置里的连接器页连上，没连时模型看不到对应的工具</td></tr>
     <tr><td>记忆与扩展</td><td>记住、删除记忆、查知识库、安装扩展、制作扩展</td></tr>
     <tr><td>编排</td><td>拆分任务，主助手把大任务拆成多个子 Agent 并行执行，最后汇总</td></tr>
-  </table>
+  </table></div>
   <div class="note"><b>Blender 连接器</b>：点「连接」会去 <code>Program Files\Blender Foundation</code>、<code>LocalAppData\Programs</code>和 PATH 里找 <code>blender.exe</code>，再跑一次 <code>blender --version</code>验证，路径配错在这一步就会报出来。找不到可以点「填路径」手动指定。执行用 <code>blender --background --factory-startup --python</code>，不弹界面。</div>
   <div class="note"><b>GitHub 连接器</b>：点「用 GitHub 登录」，浏览器会打开授权页，输入界面上那 8 位代码，点 Authorize。令牌由 GitHub 直接发回本机，不用复制粘贴。想要更小的权限可以点「用令牌」自己建一个 PAT；想用自己注册的 OAuth App，在设置里填它的 Client ID，记得勾上 Enable Device Flow。</div>
   <div class="note"><b>连接器凭据</b>：只存在本机的 <code>data\connectors.json</code>，用 DPAPI 和 AES-256-GCM 加密，不进配置文件，也不上传。断开连接会把凭据从本机删掉。</div>
@@ -351,11 +409,11 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
 <section id="theme">
   <h2>8 · 主题与皮肤</h2>
   <p class="sub">深色和浅色各有一整套 CSS，不是同一套换几个变量。</p>
-  <table>
+  <div class="tw"><table>
     <tr><th>模式</th><th>内置 CSS</th><th>长什么样</th></tr>
     <tr><td>深色</td><td><code>theme-dark.css</code> · dsh 深眠</td><td>漂移氛围光、星点、流光用户气泡、工具光条、输入框聚焦光环</td></tr>
     <tr><td>浅色</td><td><code>theme-light.css</code> · dsh 晨光</td><td>雾白画布、墨绿强调色、柔和的玻璃高光、克制的淡入动效</td></tr>
-  </table>
+  </table></div>
   <p>点右上角切换，整套启停，立即生效，不用重载。两套都跟随系统的「减少动态效果」设置，上次的选择会被记住。</p>
   <h3>皮肤是叠加层</h3>
   <ul>
@@ -435,7 +493,7 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
 <!-- 13 -->
 <section id="data">
   <h2>13 · 数据位置与隐私</h2>
-  <table>
+  <div class="tw"><table>
     <tr><th>内容</th><th>位置</th></tr>
     <tr><td>会话、配置、记忆</td><td><code>&lt;安装目录&gt;\data\</code>，便携版在解压目录</td></tr>
     <tr><td>会话记录</td><td><code>data\sessions\&lt;sid&gt;.json</code>加 <code>index.json</code></td></tr>
@@ -445,20 +503,20 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
     <tr><td>排错日志</td><td><code>data\ui.log</code>、<code>ext.log</code>、<code>app-install.log</code>、<code>crash.log</code></td></tr>
     <tr><td>初始提示词</td><td><code>data\AGENT.md</code>，所有对话共享，只能在设置里改</td></tr>
     <tr><td>网页版</td><td>浏览器 localStorage，不落服务器</td></tr>
-  </table>
+  </table></div>
   <p>聊天记录不会上传，只有发给模型的那段对话会走 API。软件不收集遥测数据，检查版本时才会访问 GitHub 或 Gitee。</p>
 </section>
 
 <!-- 14 -->
 <section id="cli">
   <h2>14 · 命令行参数</h2>
-  <table>
+  <div class="tw"><table>
     <tr><th>参数</th><th>作用</th></tr>
     <tr><td><code>--headless</code></td><td>只跑内核服务，不开窗口，适合服务器和 SSH</td></tr>
     <tr><td><code>--tunnel</code></td><td>开内网穿透，生成带令牌的公网访问链接</td></tr>
     <tr><td><code>--install-ext "&lt;路径&gt;"</code></td><td>安装 .dslt 或 .dslp 后退出，双击扩展包走的就是这条</td></tr>
     <tr><td><code>--port &lt;端口&gt;</code></td><td>指定内核服务监听端口</td></tr>
-  </table>
+  </table></div>
   <pre><code># Linux / macOS 服务器：只跑服务，手机用浏览器连
 ./deepsleep.sh --headless --tunnel
 
@@ -469,7 +527,7 @@ deepsleep-core.exe --install-ext "D:\work\科学计算器.dslt"</code></pre>
 <!-- 15 -->
 <section id="faq">
   <h2>15 · 故障排查</h2>
-  <table>
+  <div class="tw"><table>
     <tr><th>现象</th><th>怎么办</th></tr>
     <tr><td>按钮点了没反应，界面没变化</td><td>先按 <span class="kbd">Ctrl</span> + <span class="kbd">R</span>重载界面，WebView2 偶尔会吃缓存，然后看 <code>data\ui.log</code>。发版后设置页内容错位，多半是还在跑旧 DLL，重装一次即可。</td></tr>
     <tr><td>双击 <code>.dslt</code>没装进去</td><td>右键「打开方式」选 deepsleep 并设为默认，或者在设置的扩展页粘路径手动装。日志看 <code>data\app-install.log</code>。</td></tr>
@@ -481,7 +539,7 @@ deepsleep-core.exe --install-ext "D:\work\科学计算器.dslt"</code></pre>
     <tr><td>皮肤点了没生效</td><td>皮肤是叠加层，不会重载整页。先看 <code>data\ext.log</code>确认命令到了内核。内置的两套主题 CSS 不需要「使用」。</td></tr>
     <tr><td>Linux 打不开窗口</td><td>装 <code>libwebkit2gtk-4.1-0</code>。纯服务器加 <code>--headless</code>，用浏览器连。</td></tr>
     <tr><td>macOS 提示已损坏</td><td>这是用 .dmg 安装才会遇到的，.dmg 已经下线。改用 <code>deepsleep-core-*-osx-*.tar.gz</code>内核版。</td></tr>
-  </table>
+  </table></div>
   <div class="card">
     <h4>还没解决</h4>
     <p>带上版本号、操作系统、复现步骤，以及 <code>data\ui.log</code>、<code>ext.log</code>、<code>crash.log</code>的最后几十行，去 <a href="https://github.com/zhdezs/deepsleep/issues" target="_blank" rel="noreferrer">GitHub Issues</a>提一下。Gitee 用户也可以在 <a href="https://gitee.com/zhdezs/deepsleep/issues" target="_blank" rel="noreferrer">Gitee Issues</a>反馈。</p>

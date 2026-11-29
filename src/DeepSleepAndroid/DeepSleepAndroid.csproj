@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- deepsleep 安卓版：一个 Activity + 系统 WebView，界面就是 ui\ 那套 HTML，
+       内核（Deepsleep.Core）原样跑在 App 进程里，只监听 127.0.0.1，WebView 连本机端口。
+       和 Linux/macOS 桌面版（Photino）是同一个思路：只换窗口壳，内核与界面复用。
+
+       为什么不用 MAUI：MAUI 只为了拿 WebView 要拖进来一整套 XAML 控件库和依赖，
+       纯 Android 项目编译更快、包更小、出问题也更好查。 -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>DeepSleep.Android</RootNamespace>
+    <AssemblyName>deepsleep</AssemblyName>
+    <ApplicationId>site.liziserver.deepsleep</ApplicationId>
+    <ApplicationTitle>deepsleep</ApplicationTitle>
+    <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
+    <!-- versionCode 要整数：跟内部构建号同步，升级时只看大版本号的话这里手动+1 -->
+    <ApplicationVersion>14</ApplicationVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>$(NoWarn);NU1900;XA4218;XA4301</NoWarn>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <!-- 只裁 SDK，把自己和内核的代码全留着：内核大量用反射扫描类型，裁了会莫名少功能 -->
+    <AndroidLinkMode>SdkOnly</AndroidLinkMode>
+    <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <RunAOTCompilation>false</RunAOTCompilation>
+  </PropertyGroup>
+
+  <!-- 本机 SDK 路径：机器上没设 ANDROID_HOME，写死在这里省得每次命令行带参数 -->
+  <PropertyGroup>
+    <AndroidSdkDirectory Condition="'$(AndroidSdkDirectory)' == ''">C:\Program Files (x86)\Android\android-sdk</AndroidSdkDirectory>
+    <JavaSdkDirectory Condition="'$(JavaSdkDirectory)' == ''">C:\Program Files (x86)\Android\openjdk\jdk-21.0.8</JavaSdkDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Deepsleep.Core\Deepsleep.Core.csproj" />
+  </ItemGroup>
+
+  <!-- 界面与内置资源：打成**一个** zip 再塞进 APK 的 assets。
+       不散着放是因为 aapt2 处理中文文件名会报 APT2098（assets/knowledge/00-总览.md），
+       zip 内部是 UTF-8 名，安卓侧解压后原样还原，知识库 / 皮肤都不用改名。 -->
+  <PropertyGroup>
+    <DsBundle>$(MSBuildThisFileDirectory)bundle\dsbundle.zip</DsBundle>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AndroidAsset Include="$(DsBundle)" Link="dsbundle.zip" />
+  </ItemGroup>
+
+  <!-- 每次构建前刷新 zip；内容没变时脚本自己跳过（毫秒级） -->
+  <Target Name="DsPackBundle" BeforeTargets="PrepareForBuild">
+    <Exec Command="python &quot;$(MSBuildThisFileDirectory)..\..\tools\pack-android.py&quot; &quot;$(DsBundle)&quot;"
+          ContinueOnError="false" />
+  </Target>
+
+</Project>

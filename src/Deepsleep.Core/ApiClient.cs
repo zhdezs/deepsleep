@@ -52,6 +52,17 @@ public sealed class ApiClient : IDisposable
     public string Url { get; set; } = "https://api.deepseek.com/chat/completions";
     public string Model { get; set; } = "deepseek-v4-flash";
     public string ApiKey { get; set; } = "";
+    /// <summary>
+    /// 会话标识：官方网关按它统计「未登录 5 个会话 × 每会话 10 条」。
+    /// 别的供应商会直接忽略这个头，所以无脑带上没副作用。
+    /// </summary>
+    public string ConvTag { get; set; } = "";
+    /// <summary>把会话标识挂到请求上（缺省不发，让网关落到它自己的默认桶）。</summary>
+    private void ApplyConvTag(HttpRequestMessage req)
+    {
+        string tag = (ConvTag ?? "").Trim();
+        if (tag.Length > 0) req.Headers.TryAddWithoutValidation("X-DeepSleep-Conv", tag);
+    }
     /// <summary>API 协议格式：openai（兼容）/ anthropic（Claude）/ gemini（Google）。</summary>
     public string Format { get; set; } = "openai";
     /// <summary>启用深度思考（DeepSeek v4 的 thinking 模式）。</summary>
@@ -108,6 +119,9 @@ public sealed class ApiClient : IDisposable
 
     /// <summary>哪些「地址|模型」拒过 tools 参数：同一条线不再重复试，直接走文本 JSON 协议。</summary>
     private readonly HashSet<string> _toolsRejected = new();
+
+    /// <summary>哪些线路拒过 stream_options（OpenAI 系要它才在流式里回 usage）：撞过一次就不再发。</summary>
+    private readonly HashSet<string> _usageParamRejected = new();
 
     private string ToolKey => Url + "|" + Model;
 
@@ -181,6 +195,53 @@ public sealed class ApiClient : IDisposable
 
     /// <summary>最近一轮思考用了多少 token（网关给了 usage 才知道，否则 -1）。</summary>
     public int LastReasoningTokens { get; private set; } = -1;
+
+    /// <summary>最近一次调用报回的输入 token（网关没给就是 0，看 UsageReported 分辨）。</summary>
+    public int LastPromptTokens { get; private set; }
+
+    /// <summary>最近一次调用报回的输出 token。</summary>
+    public int LastCompletionTokens { get; private set; }
+
+    /// <summary>上面输入里命中缓存的 token（DeepSeek 的 prompt_cache_hit_tokens / OpenAI 的 cached_tokens）。</summary>
+    public int LastCachedTokens { get; private set; }
+
+    /// <summary>这一次调用到底有没有拿到 usage。流式接口不给 usage 时它是 false，界面就该显示「未上报」而不是 0。</summary>
+    public bool UsageReported { get; private set; }
+
+    public int LastTotalTokens => LastPromptTokens + LastCompletionTokens;
+
+    /// <summary>每次调用开始清空用量：不清就会把上一轮的 token 算到这一轮头上。</summary>
+    private void ResetUsage()
+    {
+        LastPromptTokens = 0;
+        LastCompletionTokens = 0;
+        LastCachedTokens = 0;
+        UsageReported = false;
+    }
+
+    /// <summary>记一条 usage。全 0 的包不算（有的网关每个 SSE 包都塞一个空 usage 占位）。</summary>
+    private void SetUsage(int prompt, int completion, int cached = 0)
+    {
+        if (prompt <= 0 && completion <= 0) return;
+        LastPromptTokens = Math.Max(0, prompt);
+        LastCompletionTokens = Math.Max(0, completion);
+        LastCachedTokens = Math.Max(0, cached);
+        UsageReported = true;
+    }
+
+    /// <summary>按若干候选键取整数（不同家的字段名各叫各的）。</summary>
+    private static int IntOf(JsonElement obj, params string[] names)
+    {
+        foreach (string n in names)
+        {
+            if (obj.TryGetProperty(n, out var v))
+            {
+                if (v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out int i)) return i;
+                if (v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out int s)) return s;
+            }
+        }
+        return 0;
+    }
 
     /// <summary>接口通了、状态码也正常，但正文一个字都没给（换模型后最容易撞上）。</summary>
     public bool EmptyReply { get; set; }
@@ -456,6 +517,7 @@ public sealed class ApiClient : IDisposable
         LastFinish = null;
         LastTruncated = false;
         LastReasoningTokens = -1;
+        ResetUsage();
         // 线路拒过 tools 就别再发了：每轮都撞一次 400 只会让用户多等一轮
         var useTools = (tools != null && tools.Count > 0 && NativeToolsAllowed) ? tools : null;
         try
@@ -571,7 +633,8 @@ public sealed class ApiClient : IDisposable
         IReadOnlyList<ApiMsg> messages,
         Action<string> onDelta, CancellationToken outerCt, Action<string>? onReasoning,
         int idleSeconds, int timeoutSeconds, int maxOut = 8192, bool noThinking = false,
-        bool allowThinkingParam = true, IReadOnlyList<ApiTool>? tools = null)
+        bool allowThinkingParam = true, IReadOnlyList<ApiTool>? tools = null,
+        bool allowUsageParam = true)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(outerCt);
         var deadline = DateTime.UtcNow.AddSeconds(timeoutSeconds);
@@ -597,6 +660,14 @@ public sealed class ApiClient : IDisposable
                 ["stream"] = true,
             };
             bool sentTools = false;
+            // OpenAI 系的流式接口默认不回报 usage：要显式要。# 界面底部那行 token 用量全靠它，
+            // 但老网关/严格网关不认识这个参数会 400 —— 撞过一次就把这条线记住，下次不再发。
+            bool sentUsageParam = false;
+            if (allowUsageParam && !_usageParamRejected.Contains(ToolKey))
+            {
+                payload["stream_options"] = new { include_usage = true };
+                sentUsageParam = true;
+            }
             if (tools is { Count: > 0 })
             {
                 payload["tools"] = tools.Select(ToolPayload).ToArray();
@@ -619,6 +690,7 @@ public sealed class ApiClient : IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint);
             req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
             req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + ApiKey.Trim());
+            ApplyConvTag(req);
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token)
                                        .ConfigureAwait(false);
@@ -633,6 +705,13 @@ public sealed class ApiClient : IDisposable
                     LastError += " " + errBody;
                 }
                 catch { /* 只保留状态码 */ }
+                // 先判断是不是「不认 stream_options」：这件事和别的重发原因可能同时发生（有的网关一次只报一个），
+                // 先记下来，后面不管走哪条重发路径都不会再把它带上，免得为同一个字段白白多撞一次。
+                bool usageParamHated = sentUsageParam &&
+                    ((int)resp.StatusCode == 400 || (int)resp.StatusCode == 422) &&
+                    (errBody.Contains("stream_options", StringComparison.OrdinalIgnoreCase) ||
+                     errBody.Contains("include_usage", StringComparison.OrdinalIgnoreCase));
+                if (usageParamHated) _usageParamRejected.Add(ToolKey);
                 // 这个网关/模型不认 tools 参数：记住这条线，去掉 tools 重发一次，退回文本 JSON 协议。
                 // 别把「不支持函数调用」直接甩给用户一句 400 —— 老网关、部分国产模型都这样。
                 if (sentTools && ((int)resp.StatusCode == 400 || (int)resp.StatusCode == 422) &&
@@ -649,8 +728,17 @@ public sealed class ApiClient : IDisposable
                 if (sentThinkingOff && ((int)resp.StatusCode == 400 || (int)resp.StatusCode == 422))
                 {
                     _thinkingRejectedFor = Url + "|" + Model;
+                    // tools 要一起带上：只是不认 thinking，别顺手把原生工具也丢了
                     return await StreamOnceAsync(system, messages, onDelta, outerCt, onReasoning,
-                        idleSeconds, timeoutSeconds, maxOut, noThinking, allowThinkingParam: false)
+                        idleSeconds, timeoutSeconds, maxOut, noThinking, allowThinkingParam: false, tools)
+                        .ConfigureAwait(false);
+                }
+                // 老网关不认 stream_options（要流式 usage 用的）：去掉重发，别为了一个统计字段让整轮失败
+                if (usageParamHated)
+                {
+                    return await StreamOnceAsync(system, messages, onDelta, outerCt, onReasoning,
+                        idleSeconds, timeoutSeconds, maxOut, noThinking, allowThinkingParam,
+                        tools, allowUsageParam: false)
                         .ConfigureAwait(false);
                 }
                 return StreamOutcome.Failed;
@@ -675,20 +763,30 @@ public sealed class ApiClient : IDisposable
                 try
                 {
                     using var doc = JsonDocument.Parse(data);
-                    var choices = doc.RootElement.GetProperty("choices");
-                    if (choices.GetArrayLength() == 0) continue;
+                    // usage 可能挂在**单独一包**里（choices 是空数组），所以必须先于 choices 判空读掉，
+                    // 否则流式接口真报的用量会被那句 continue 整包丢掉。
+                    if (doc.RootElement.TryGetProperty("usage", out var us) && us.ValueKind == JsonValueKind.Object)
+                    {
+                        int cached = IntOf(us, "prompt_cache_hit_tokens");
+                        if (cached == 0 && us.TryGetProperty("prompt_tokens_details", out var ptd) &&
+                            ptd.ValueKind == JsonValueKind.Object)
+                            cached = IntOf(ptd, "cached_tokens");
+                        SetUsage(IntOf(us, "prompt_tokens", "input_tokens"),
+                                 IntOf(us, "completion_tokens", "output_tokens"), cached);
+                        // 能直接看出思考吃掉了多少输出预算
+                        if (us.TryGetProperty("completion_tokens_details", out var ctd) &&
+                            ctd.ValueKind == JsonValueKind.Object &&
+                            ctd.TryGetProperty("reasoning_tokens", out var rt) && rt.TryGetInt32(out int rtn))
+                            LastReasoningTokens = rtn;
+                    }
+                    if (!doc.RootElement.TryGetProperty("choices", out var choices) ||
+                        choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) continue;
                     if (choices[0].TryGetProperty("finish_reason", out var fr) &&
                         fr.ValueKind == JsonValueKind.String && fr.GetString() is string frs && frs.Length > 0)
                     {
                         LastFinish = frs;
                         if (frs == "length") LastTruncated = true;
                     }
-                    // 有些网关在最后一包里带 usage，能直接看出思考吃掉了多少输出预算
-                    if (doc.RootElement.TryGetProperty("usage", out var us) && us.ValueKind == JsonValueKind.Object &&
-                        us.TryGetProperty("completion_tokens_details", out var ctd) &&
-                        ctd.ValueKind == JsonValueKind.Object &&
-                        ctd.TryGetProperty("reasoning_tokens", out var rt) && rt.TryGetInt32(out int rtn))
-                        LastReasoningTokens = rtn;
                     var delta = choices[0].GetProperty("delta");
                     // 原生工具调用（一轮可能好几条）：OpenAI 兼容线路走 delta.tool_calls
                     if (delta.TryGetProperty("tool_calls", out var tcs) && tcs.ValueKind == JsonValueKind.Array)
@@ -909,6 +1007,7 @@ public sealed class ApiClient : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint);
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + ApiKey.Trim());
+        ApplyConvTag(req);
 
         using var resp = await _http.SendAsync(req,
             stream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, ct)
@@ -1010,9 +1109,12 @@ public sealed class ApiClient : IDisposable
                     LastTruncated = true;
                     LastError = "Responses 流式事件：" + type;
                 }
-                else if (type == "response.completed" && ResponsesEventTruncated(ev))
+                else if (type == "response.completed")
                 {
-                    LastTruncated = true;
+                    // 用量在 completed 事件的 response.usage 里
+                    if (ev.TryGetProperty("response", out var rsp0) && rsp0.ValueKind == JsonValueKind.Object)
+                        SetResponsesUsage(rsp0);
+                    if (ResponsesEventTruncated(ev)) LastTruncated = true;
                 }
                 else if (type is "response.failed" or "error")
                 {
@@ -1034,6 +1136,7 @@ public sealed class ApiClient : IDisposable
         string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
+        SetResponsesUsage(root);
 
         // 非流式：output 里可能有 function_call 条目
         if (root.TryGetProperty("output", out var outs) && outs.ValueKind == JsonValueKind.Array)
@@ -1085,6 +1188,17 @@ public sealed class ApiClient : IDisposable
             ? "响应里没有可用的文本（检查模型名是否支持 Responses API）"
             : $"响应里没有可用的文本（status={status}" + (string.IsNullOrEmpty(reason) ? "" : " · " + reason) + "）";
         return null;
+    }
+
+    /// <summary>Responses 的用量：input_tokens / output_tokens（cached 在 input_tokens_details.cached_tokens）。</summary>
+    private void SetResponsesUsage(JsonElement obj)
+    {
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty("usage", out var u) ||
+            u.ValueKind != JsonValueKind.Object) return;
+        int cached = 0;
+        if (u.TryGetProperty("input_tokens_details", out var det) && det.ValueKind == JsonValueKind.Object)
+            cached = IntOf(det, "cached_tokens");
+        SetUsage(IntOf(u, "input_tokens"), IntOf(u, "output_tokens"), cached);
     }
 
     /// <summary>response.completed / response.incomplete 里是否写着「输出被长度上限截断」。</summary>
@@ -1238,6 +1352,7 @@ public sealed class ApiClient : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint);
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         req.Headers.TryAddWithoutValidation("x-api-key", ApiKey.Trim());
+        ApplyConvTag(req);
         req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
         // 等响应头单独计时：网关排队时可能几十秒不回头，不能让它一直干等，也不能算进正文的看门狗。
         using var headCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -1282,6 +1397,9 @@ public sealed class ApiClient : IDisposable
             string stop = doc.RootElement.TryGetProperty("stop_reason", out var sr) &&
                           sr.ValueKind == JsonValueKind.String ? sr.GetString() ?? "" : "";
             LastTruncated = false;
+            if (doc.RootElement.TryGetProperty("usage", out var ause) && ause.ValueKind == JsonValueKind.Object)
+                SetUsage(IntOf(ause, "input_tokens"), IntOf(ause, "output_tokens"),
+                         IntOf(ause, "cache_read_input_tokens"));
             LastFinish = stop switch
             {
                 "max_tokens" => "length",
@@ -1328,11 +1446,22 @@ public sealed class ApiClient : IDisposable
         LastFinish = null;
         var streamCalls = new List<ApiToolCall>();
         var blockIndex = new Dictionary<int, int>();
+        // Anthropic 分两段报用量：message_start 给输入，message_delta 给累计输出 —— 两边都要留着才对得上
+        int aIn = 0, aCache = 0;
         string? res = await ReadSseAsync(await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
             ct, onDelta, ev =>
             {
                 string type = ev.TryGetProperty("type", out var tp) && tp.ValueKind == JsonValueKind.String
                     ? tp.GetString() ?? "" : "";
+                if (type == "message_start" && ev.TryGetProperty("message", out var m0) &&
+                    m0.ValueKind == JsonValueKind.Object &&
+                    m0.TryGetProperty("usage", out var u0) && u0.ValueKind == JsonValueKind.Object)
+                {
+                    aIn = IntOf(u0, "input_tokens");
+                    aCache = IntOf(u0, "cache_read_input_tokens");
+                    SetUsage(aIn, IntOf(u0, "output_tokens"), aCache);
+                    return null;
+                }
                 // 工具调用的开头：content_block_start 带 id / name
                 if (type == "content_block_start")
                 {
@@ -1358,6 +1487,9 @@ public sealed class ApiClient : IDisposable
                     string st = sr2.GetString() ?? "";
                     LastFinish = st == "max_tokens" ? "length" : (st == "tool_use" ? "tool_calls" : (st.Length > 0 ? "stop" : null));
                     if (st == "max_tokens") LastTruncated = true;
+                    // 收尾包里带的是累计输出 token
+                    if (ev.TryGetProperty("usage", out var ud) && ud.ValueKind == JsonValueKind.Object)
+                        SetUsage(aIn, IntOf(ud, "output_tokens"), aCache);
                     if (streamCalls.Count > 0) CommitToolCalls(streamCalls);
                     return null;
                 }
@@ -1477,6 +1609,7 @@ public sealed class ApiClient : IDisposable
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         req.Headers.TryAddWithoutValidation("x-goog-api-key", ApiKey.Trim());
+        ApplyConvTag(req);
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
@@ -1510,6 +1643,7 @@ public sealed class ApiClient : IDisposable
             LastError = null;
             if (cands[0].TryGetProperty("finishReason", out var frg) && frg.ValueKind == JsonValueKind.String &&
                 (frg.GetString() ?? "").Contains("MAX_TOKENS", StringComparison.OrdinalIgnoreCase)) LastTruncated = true;
+            SetGeminiUsage(doc.RootElement);
             var sb = new StringBuilder();
             var calls = new List<ApiToolCall>();
             if (cands[0].TryGetProperty("content", out var c0) && c0.ValueKind == JsonValueKind.Object &&
@@ -1523,6 +1657,7 @@ public sealed class ApiClient : IDisposable
         var res = await ReadSseAsync(await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
             ct, onDelta, ev =>
             {
+                SetGeminiUsage(ev);
                 if (ev.TryGetProperty("candidates", out var c) && c.ValueKind == JsonValueKind.Array && c.GetArrayLength() > 0)
                 {
                     if (c[0].TryGetProperty("finishReason", out var frs) && frs.ValueKind == JsonValueKind.String &&
@@ -1540,6 +1675,15 @@ public sealed class ApiClient : IDisposable
             });
         if (streamCalls.Count > 0) CommitToolCalls(streamCalls);
         return res;
+    }
+
+    /// <summary>Gemini 的用量在 usageMetadata 里（每个流式包都给累计值）。</summary>
+    private void SetGeminiUsage(JsonElement root)
+    {
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("usageMetadata", out var u) &&
+            u.ValueKind == JsonValueKind.Object)
+            SetUsage(IntOf(u, "promptTokenCount"), IntOf(u, "candidatesTokenCount"),
+                     IntOf(u, "cachedContentTokenCount"));
     }
 
     /// <summary>Gemini 的 parts：文本进 sb，函数调用进 calls（一个 part 就是一次调用，参数是完整对象）。</summary>
