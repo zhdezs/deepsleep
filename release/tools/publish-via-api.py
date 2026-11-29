@@ -104,7 +104,7 @@ def source_files():
 # macOS / Linux 的内核形态是 deepsleep-core-*（纯命令行 + 浏览器界面），单独列。
 # ⚠ 这份列表必须和 publish.py 的 unix_packages() 保持一致 —— 以前两边各写各的，
 #   这边漏了 4 个内核包和万能安装程序，推完 GitHub 才发现少资产（verify 报「缺失」）。
-UNIX_RIDS = ["linux-x64", "linux-arm64"]
+UNIX_RIDS = ["linux-x64", "linux-arm64", "osx-arm64", "osx-x64"]
 CORE_RIDS = ["osx-arm64", "osx-x64", "linux-x64", "linux-arm64"]
 
 
@@ -122,6 +122,9 @@ def assets_for(version):
               os.path.join(ROOT, "release", "deepsleep-%s-1.x86_64.rpm" % version),
               os.path.join(ROOT, "release", "deepsleep-%s-1.aarch64.rpm" % version),
               os.path.join(ROOT, "release", "deepsleep-universal-%s.zip" % version)]
+    # 安卓 APK（arm64 真机 / x64 模拟器）
+    cands += [os.path.join(ROOT, "release", "deepsleep-%s-android-arm64.apk" % version),
+              os.path.join(ROOT, "release", "deepsleep-%s-android-x64.apk" % version)]
     # 分片合并器（Gitee 把 Setup 切成 .part1/.part2 后，用户用它拼回整包并校验）
     cands += [os.path.join(ROOT, "release", "deepsleep-merge-setup.exe")]
     return [p for p in cands if os.path.isfile(p)]

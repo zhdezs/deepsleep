@@ -1904,6 +1904,8 @@ function renderModelPicker() {
    现在顶部就有一个按钮，点开直接搜、直接切；列表没拉过就自动拉一次。 */
 function modelShortName() {
   const st = S.settings || {};
+  // 内置「默认」不露模型名：顶栏只写「默认」，用户不需要知道后台调了哪家模型
+  if (st.modelHidden) return st.effectiveName || '默认';
   // effectiveModel 才是内核真正在用的那个（没填 Key 时是内置「默认」Agent 的模型）
   const m = String(st.effectiveModel || st.apiModel || '');
   if (!m) return '模型';
@@ -1914,14 +1916,16 @@ function renderModelLabel() {
   const el = $('#modelText');
   if (el) el.textContent = modelShortName();
   // 模型名旁边那个图标按名字自动认品牌（gpt / claude / deepseek / glm …），
-  // 认不出来就退化成首字母圆标，不会空着。
-  const id = String((S.settings || {}).effectiveModel || (S.settings || {}).apiModel || '');
+  // 认不出来就退化成 deepsleep 图标；隐藏模型名时也用它。
+  const hidden = !!(S.settings || {}).modelHidden;
+  const id = hidden ? '' : String((S.settings || {}).effectiveModel || (S.settings || {}).apiModel || '');
   const box = $('#modelLogo');
   if (box) box.innerHTML = window.DSBrand ? DSBrand.html(id, 'sm') : '';
   const btn = $('#btnModel');
   if (btn) {
     const b = window.DSBrand && id ? DSBrand.of(id) : null;
-    btn.title = id ? (b ? b.n + ' · ' + id : id) : '切换模型（列表联网获取，不用去设置里翻）';
+    btn.title = hidden ? '当前：默认（内置融合 Agent，免配置）'
+      : id ? (b ? b.n + ' · ' + id : id) : '切换模型（列表联网获取，不用去设置里翻）';
   }
 }
 
@@ -1932,7 +1936,9 @@ function openModelPicker() {
 
   const head = document.createElement('div');
   head.className = 'hint';
-  head.textContent = '当前：' + (s.apiModel || '（未设置）') + '　·　' + (s.apiUrl || '');
+  head.textContent = s.modelHidden
+    ? '当前：默认（内置融合 Agent，免配置）'
+    : '当前：' + (s.apiModel || '（未设置）') + '　·　' + (s.apiUrl || '');
   body.appendChild(head);
 
   const filter = document.createElement('input');
@@ -1984,7 +1990,9 @@ function openModelPicker() {
   // 列表为空 → 自动联网拉一次（不用手动点）
   if (!apiModelList || apiModelSource !== String(s.apiUrl || '')) {
     if (!s.apiKey) {
-      status.textContent = '还没有配置 API Key —— 先去设置里绑定一个供应商。';
+      status.textContent = s.modelHidden
+        ? '正在用内置「默认」，直接聊就行。想换成自己的模型，先去设置里绑一个供应商。'
+        : '还没有配置 API Key —— 先去设置里绑定一个供应商。';
       return;
     }
     status.textContent = '正在联网获取模型列表…';
@@ -3329,8 +3337,10 @@ function buildHybridPane(pane, s) {
         '<span class="hint">' + (a.slots || 0) + '/6 槽位</span></div>' +
       '<div class="hurl">' + esc(a.apiUrl || '（未填地址）') + '</div>' +
       '<div class="hslots">' +
-        slotHtml('对话', a.chatModel) + slotHtml('看图', a.visionModel) + slotHtml('画图', a.imageModel) +
-        slotHtml('视频', a.videoModel) + slotHtml('音频', a.audioModel) + slotHtml('看视频', a.videoUnderstandModel) +
+        (a.hidden
+          ? '<span class="hslot"><i>六个槽位</i>内置 · 由官方调度</span>'
+          : slotHtml('对话', a.chatModel) + slotHtml('看图', a.visionModel) + slotHtml('画图', a.imageModel) +
+            slotHtml('视频', a.videoModel) + slotHtml('音频', a.audioModel) + slotHtml('看视频', a.videoUnderstandModel)) +
       '</div>';
 
     const row = document.createElement('div');

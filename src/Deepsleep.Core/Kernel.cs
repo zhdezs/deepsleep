@@ -59,6 +59,16 @@ public sealed partial class Kernel
             return h;
         }
     }
+    /// <summary>
+    /// 当前生效的是不是官方内置「默认」。是的话，模型名一律不往界面送：
+    /// 用户不需要知道后端具体调了哪家模型，界面上只看得到「默认」。
+    /// 用户自己配的混合 Agent 不受影响（那是他自己填的，该显示就显示）。
+    /// </summary>
+    private bool HideModelTag => EffectiveHybrid is { } h && (h.BuiltIn || HybridDefaults.IsDefaultId(h.Id));
+
+    /// <summary>界面可见的模型标记：内置「默认」下永远是空串。</summary>
+    private string ShownModelTag(Agent a) => HideModelTag ? "" : a.ModelTag;
+
     private AppConfig WorkerCfg => _config.WithBinding(_config.Worker);
     private string _dataDir = "";
     /// <summary>Session 数据库：每个会话一个独立文件 + 可查询索引，供 Router / Watchdog 后续使用。</summary>
@@ -673,7 +683,7 @@ public sealed partial class Kernel
             ["reported"] = u.Reported,
             ["channel"] = u.Channel,
             ["channelWhy"] = u.ChannelWhy,
-            ["model"] = a.ModelTag,
+            ["model"] = ShownModelTag(a),
         };
     }
 
@@ -695,10 +705,11 @@ public sealed partial class Kernel
     {
         ["apiUrl"] = _config.ApiUrl,
         ["apiModel"] = _config.ApiModel,
-        // 真正在用的模型：全新安装没填 Key 时，生效的是内置「默认」Agent，
-        // 界面顶栏必须显示它，否则用户看到的是配置里那条没 Key 的旧模型，以为坏了。
-        ["effectiveModel"] = EffectiveHybrid is { } _eh ? _eh.ChatModel : _config.ApiModel,
-        ["effectiveName"] = EffectiveHybrid is { } _eh2 ? _eh2.Name : "本机默认",
+        // 真正在用的模型：全新安装没填 Key 时，生效的是内置「默认」Agent。
+        // 但内置「默认」不能露模型名 —— 只给名字「默认」，前端看到 modelHidden 就不再显示具体型号。
+        ["effectiveModel"] = HideModelTag ? "" : (EffectiveHybrid is { } _eh ? _eh.ChatModel : _config.ApiModel),
+        ["effectiveName"] = EffectiveHybrid is { } _eh2 ? (HideModelTag ? "默认" : _eh2.Name) : "本机默认",
+        ["modelHidden"] = HideModelTag,
         ["apiKey"] = _config.ApiKey,
         ["apiFormat"] = _config.ApiFormat,
         // 混合 Agent：列表（含内置「默认」）、当前选中、网关账号状态
@@ -750,8 +761,8 @@ public sealed partial class Kernel
             sid = _agentCur?.Sid ?? 0,
             persistent = true,
             workers = SeatsJson().Count,
-            model = RouterCfg.ApiModel,
-            workerModel = WorkerCfg.ApiModel,
+            model = HideModelTag ? "默认" : RouterCfg.ApiModel,
+            workerModel = HideModelTag ? "默认" : WorkerCfg.ApiModel,
         },
         ["connectors"] = ConnectorsJson(),
         ["theme"] = _config.Theme,

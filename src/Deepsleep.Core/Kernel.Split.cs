@@ -275,7 +275,7 @@ public sealed partial class Kernel
             catch { /* 历史读不到就当新会话跑，不阻塞 */ }
         }
         string text = await sub.RunAsync(workerSid, prompt, ct).ConfigureAwait(false);
-        return (text, sub.ModelTag);
+        return (text, ShownModelTag(sub));
     }
 
     /// <summary>落一个 Session 记录（保留 CreatedUtc、Meta 等已有字段，避免每次覆盖丢元数据）。</summary>

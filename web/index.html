@@ -84,6 +84,9 @@ code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;background:var(-
 table.dl{width:100%;border-collapse:collapse;font-size:13.5px}
 table.dl td,table.dl th{text-align:left;padding:11px 10px;border-bottom:1px solid var(--line);vertical-align:middle}
 table.dl th{color:var(--muted);font-weight:600;font-size:12.5px}
+table.dl tr.rec td{background:rgba(10,132,255,.07)}
+.rec-tag{display:inline-block;margin-right:7px;padding:1px 7px;border-radius:999px;font-size:11px;line-height:1.7;
+  background:var(--blue);color:#fff;vertical-align:middle;font-weight:600}
 /* 下载源切换 */
 .srcpick{display:flex;gap:10px;margin:14px 0 12px;flex-wrap:wrap}
 .srcpick .src{display:flex;flex-direction:column;gap:2px;padding:10px 16px;border:1px solid var(--line);
@@ -191,16 +194,16 @@ table.dl th{color:var(--muted);font-weight:600;font-size:12.5px}
 </div></nav>
 
 <header class="hero"><div class="wrap">
-  <div class="badge">Windows 10 / 11 · Linux · macOS · Android · 4.0.0</div>
+  <div class="badge">Windows 10 / 11 · macOS（.dmg） · Linux · Android · 4.0.0</div>
   <h1>一个对话框，<em>融合所有模型</em></h1>
   <p class="lead">deepsleep 是一套融合 Agent 架构：对话、看图、画图、视频、音频、看视频六种模型共用一个上下文，聊到哪一步都能直接换能力，每个槽位还能各自接不同的接口。内核和界面分开，Windows、网页、安卓跑的是同一套。</p>
   <div class="cta">
-    <a class="btn pri" href="#download">下载 Windows 客户端</a>
-    <a class="btn gho" href="/dl/deepsleep-4.0.0-android-arm64.apk">下载安卓版 APK</a>
+    <a class="btn pri" id="dlMain" href="/dl/deepsleep-Setup.exe?v=4.0.0">下载客户端</a>
+    <a class="btn gho" id="dlSub" href="#download">所有平台安装包</a>
     <a class="btn gho" href="app/">免安装 · 打开网页版</a>
     <a class="btn gho" href="help/">帮助文档</a>
   </div>
-  <div class="hint">网页版不用注册，内置免费模型，打开就能聊。</div>
+  <div class="hint" id="dlHint">正在识别你的系统…</div>
 </div></header>
 
 <section id="free" class="alt"><div class="wrap">
@@ -392,31 +395,35 @@ table.dl th{color:var(--muted);font-weight:600;font-size:12.5px}
   <div class="card" id="dlGh">
   <div class="tw"><table class="dl">
     <tr><th>文件</th><th>说明</th><th></th></tr>
-    <tr><td><code>deepsleep-Setup.exe</code></td><td>安装器（约 120 KB），双击后自动下载最新整包并安装，带开始菜单和静默升级</td>
+    <tr data-os="win" data-rec="1"><td><code>deepsleep-Setup.exe</code></td><td>安装器（约 120 KB），双击后自动下载最新整包并安装，带开始菜单和静默升级</td>
         <td><a class="btn pri sm" href="/dl/deepsleep-Setup.exe?v=4.0.0">下载</a></td></tr>
-    <tr><td><code>deepsleep-4.0.0-win-x64.zip</code></td><td>便携版，解压就能跑，不写注册表</td>
+    <tr data-os="win"><td><code>deepsleep-4.0.0-win-x64.zip</code></td><td>便携版，解压就能跑，不写注册表</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-win-x64.zip">下载</a></td></tr>
-    <tr><td><code>deepsleep-core-4.0.0-win-x64.zip</code></td><td>内核版（Windows），解压即用，配合网页端操控本机</td>
+    <tr data-os="win"><td><code>deepsleep-core-4.0.0-win-x64.zip</code></td><td>内核版（Windows），解压即用，配合网页端操控本机</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-core-4.0.0-win-x64.zip">下载</a></td></tr>
-    <tr><td><code>deepsleep_4.0.0_amd64.deb</code></td><td>桌面版 · Debian / Ubuntu（x86_64）：<code>sudo apt install ./deepsleep_4.0.0_amd64.deb</code>，装完在应用菜单里搜 deepsleep</td>
+    <tr data-os="linux"><td><code>deepsleep_4.0.0_amd64.deb</code></td><td>桌面版 · Debian / Ubuntu（x86_64）：<code>sudo apt install ./deepsleep_4.0.0_amd64.deb</code>，装完在应用菜单里搜 deepsleep</td>
         <td><a class="btn pri sm" href="/dl/deepsleep_4.0.0_amd64.deb">下载</a></td></tr>
-    <tr><td><code>deepsleep_4.0.0_arm64.deb</code></td><td>桌面版 · Debian / Ubuntu（ARM64）</td>
+    <tr data-os="linux"><td><code>deepsleep_4.0.0_arm64.deb</code></td><td>桌面版 · Debian / Ubuntu（ARM64）</td>
         <td><a class="btn gho sm" href="/dl/deepsleep_4.0.0_arm64.deb">下载</a></td></tr>
-    <tr><td><code>deepsleep-4.0.0-1.x86_64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（x86_64）：<code>sudo dnf install ./deepsleep-4.0.0-1.x86_64.rpm</code></td>
+    <tr data-os="linux"><td><code>deepsleep-4.0.0-1.x86_64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（x86_64）：<code>sudo dnf install ./deepsleep-4.0.0-1.x86_64.rpm</code></td>
         <td><a class="btn pri sm" href="/dl/deepsleep-4.0.0-1.x86_64.rpm">下载</a></td></tr>
-    <tr><td><code>deepsleep-4.0.0-1.aarch64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（aarch64）</td>
+    <tr data-os="linux"><td><code>deepsleep-4.0.0-1.aarch64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（aarch64）</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-1.aarch64.rpm">下载</a></td></tr>
-    <tr><td><code>deepsleep-4.0.0-linux-x64.tar.gz</code></td><td>免安装 · Linux x86_64，解压后 <code>./deepsleep.sh</code>开窗口，服务器加 <code>--headless</code>只跑服务</td>
+    <tr data-os="linux" data-rec="1"><td><code>deepsleep-4.0.0-linux-x64.tar.gz</code></td><td>免安装 · Linux x86_64，解压后 <code>./deepsleep.sh</code>开窗口，服务器加 <code>--headless</code>只跑服务</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-linux-x64.tar.gz">下载</a></td></tr>
-    <tr><td><code>deepsleep-4.0.0-linux-arm64.tar.gz</code></td><td>免安装 · Linux ARM64</td>
+    <tr data-os="linux"><td><code>deepsleep-4.0.0-linux-arm64.tar.gz</code></td><td>免安装 · Linux ARM64</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-linux-arm64.tar.gz">下载</a></td></tr>
-    <tr><td><code>deepsleep-4.0.0-android-arm64.apk</code></td><td>安卓版（真机，arm64），装完免登录就能用</td>
+    <tr data-os="android" data-rec="1"><td><code>deepsleep-4.0.0-android-arm64.apk</code></td><td>安卓版（真机，arm64），装完免登录就能用</td>
         <td><a class="btn pri sm" href="/dl/deepsleep-4.0.0-android-arm64.apk">下载</a></td></tr>
-    <tr><td><code>deepsleep-4.0.0-android-x64.apk</code></td><td>安卓版（模拟器 / x86 平板）</td>
+    <tr data-os="android"><td><code>deepsleep-4.0.0-android-x64.apk</code></td><td>安卓版（模拟器 / x86 平板）</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-android-x64.apk">下载</a></td></tr>
-    <tr><td><code>deepsleep-core-4.0.0-osx-arm64.tar.gz</code></td><td>macOS 内核版（Apple 芯片），解压后 <code>./deepsleep.sh</code>开窗口</td>
+    <tr data-os="mac" data-rec="1"><td><code>deepsleep-4.0.0-osx-arm64.dmg</code></td><td>macOS 桌面版（Apple 芯片）：打开镜像，把 deepsleep 拖进「应用程序」。首次打开要右键 → 打开（没买 Apple 证书，属于正常拦截）</td>
+        <td><a class="btn pri sm" href="/dl/deepsleep-4.0.0-osx-arm64.dmg">下载</a></td></tr>
+    <tr data-os="mac"><td><code>deepsleep-4.0.0-osx-x64.dmg</code></td><td>macOS 桌面版（Intel 芯片），同上</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-osx-x64.dmg">下载</a></td></tr>
+    <tr data-os="mac"><td><code>deepsleep-core-4.0.0-osx-arm64.tar.gz</code></td><td>macOS 内核版（Apple 芯片），免安装：解压后 <code>./deepsleep.sh</code> 开窗口</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-core-4.0.0-osx-arm64.tar.gz">下载</a></td></tr>
-    <tr><td><code>deepsleep-core-4.0.0-osx-x64.tar.gz</code></td><td>macOS 内核版（Intel）</td>
+    <tr data-os="mac"><td><code>deepsleep-core-4.0.0-osx-x64.tar.gz</code></td><td>macOS 内核版（Intel）</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-core-4.0.0-osx-x64.tar.gz">下载</a></td></tr>
     <tr><td><code>deepsleep-universal-4.0.0.zip</code></td><td>万能安装程序，按系统自动下对应平台的包</td>
         <td><a class="btn gho sm" href="/dl/deepsleep-universal-4.0.0.zip">下载</a></td></tr>
@@ -466,6 +473,69 @@ table.dl th{color:var(--muted);font-weight:600;font-size:12.5px}
      <a href="help/">帮助文档</a> · <a href="#superagent">SuperAgent 架构</a></p>
   <p>本页由 GitHub Pages 托管，模型服务由第三方提供，本页不收集数据</p>
 </footer>
+<script>
+/* 按访问者的系统直接给对应的安装包：首屏按钮点下去就是文件，不再让人自己在一堆表里找。
+   UA 认不出来的（比如少见的 Linux 发行版）就退回「所有平台安装包」。 */
+(function(){
+  var V = '4.0.0', D = '/dl/';
+  var ua = navigator.userAgent || '';
+  var isAndroid = /Android/i.test(ua);
+  // iPadOS 13+ 的 Safari 报的是 Macintosh UA，但会带 Mobile/；桌面 Mac 不带。
+  var isIOS = /iPhone|iPad|iPod/i.test(ua) ||
+              (/Macintosh/i.test(ua) && (/Mobile\//i.test(ua) ||
+                (navigator.maxTouchPoints > 1 && /MacIntel/i.test(navigator.platform || ''))));
+  var isMac = !isIOS && /Mac OS X|Macintosh/i.test(ua);
+  var isLinux = !isAndroid && /Linux|X11/i.test(ua);
+  var isWin = /Windows/i.test(ua);
+
+  var P = {
+    win:     { t: '下载 Windows 版', h: D + 'deepsleep-Setup.exe?v=' + V,
+               d: 'Windows 10 / 11 · 安装器自动下整包并安装，装完免配置直接能用',
+               st: '便携版 zip', sh: D + 'deepsleep-' + V + '-win-x64.zip' },
+    mac:     { t: '下载 macOS 版', h: D + 'deepsleep-' + V + '-osx-arm64.dmg',
+               d: 'macOS · Apple 芯片，打开镜像把 deepsleep 拖进「应用程序」就装好了',
+               st: 'Intel 芯片版本', sh: D + 'deepsleep-' + V + '-osx-x64.dmg' },
+    linux:   { t: '下载 Linux 版', h: D + 'deepsleep-' + V + '-linux-x64.tar.gz',
+               d: 'Linux x86_64 · 解压后运行 ./deepsleep.sh（服务器加 --headless）',
+               st: 'Debian / Ubuntu 安装包', sh: D + 'deepsleep_' + V + '_amd64.deb' },
+    android: { t: '下载安卓版 APK', h: D + 'deepsleep-' + V + '-android-arm64.apk',
+               d: '安卓真机（arm64）· 装完免登录就能用',
+               st: '模拟器 / x86 平板', sh: D + 'deepsleep-' + V + '-android-x64.apk' },
+    ios:     { t: '打开网页版', h: 'app/',
+               d: 'iPhone / iPad 没有原生包，用网页版最省事',
+               st: '看全部下载', sh: '#download' },
+    other:   { t: '看全部安装包', h: '#download',
+               d: '没认出你的系统，下面是全部平台',
+               st: '', sh: '' }
+  };
+  var key = isAndroid ? 'android' : isIOS ? 'ios' : isMac ? 'mac' : isLinux ? 'linux' : isWin ? 'win' : 'other';
+  var p = P[key];
+  var main = document.getElementById('dlMain');
+  var hint = document.getElementById('dlHint');
+  var sub  = document.getElementById('dlSub');
+  if (main) {
+    main.textContent = p.t;
+    main.href = p.h;
+    if (p.h.indexOf(D) === 0) main.setAttribute('download', '');
+  }
+  if (hint) hint.textContent = p.d + '　·　点了直接下。';
+  if (sub) {
+    if (p.sh) { sub.textContent = p.st; sub.href = p.sh; if (p.sh.indexOf(D) === 0) sub.setAttribute('download', ''); }
+    else { sub.textContent = '所有平台安装包'; sub.href = '#download'; }
+  }
+
+  // 下载表里把当前系统的行标成「推荐」，不用再对型号
+  var rows = document.querySelectorAll('#dlGh table.dl tr[data-os]');
+  for (var i = 0; i < rows.length; i++) {
+    var r = rows[i];
+    if (r.getAttribute('data-os') !== key) continue;
+    r.classList.add('rec');
+    if (r.getAttribute('data-rec') !== '1') continue;
+    var c = r.cells && r.cells[0];
+    if (c && !c.querySelector('.rec-tag')) c.insertAdjacentHTML('afterbegin', '<span class="rec-tag">推荐</span>');
+  }
+})();
+</script>
 <script>
 (function(){
   var picks = document.querySelectorAll('.srcpick .src');

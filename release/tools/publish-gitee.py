@@ -170,7 +170,7 @@ def split_installer(path):
 
 # 跨平台桌面包（Linux）：单个都不到 100MB，直接整包上传，不用切片
 # macOS 桌面版已停产，不再发桌面包，只发 core 内核包（见下）
-UNIX_RIDS = ["linux-x64", "linux-arm64"]
+UNIX_RIDS = ["linux-x64", "linux-arm64", "osx-arm64", "osx-x64"]
 # 跨平台内核包（macOS / Linux）：DeepSleepCore 无头运行时，安装程序会用到
 CORE_RIDS = ["osx-arm64", "osx-x64", "linux-x64", "linux-arm64"]
 
@@ -189,6 +189,9 @@ def planned_assets(version):
               os.path.join(ROOT, "release", "deepsleep-%s-1.x86_64.rpm" % version),
               os.path.join(ROOT, "release", "deepsleep-%s-1.aarch64.rpm" % version),
               os.path.join(ROOT, "release", "deepsleep-universal-%s.zip" % version)]
+    # 安卓 APK（arm64 真机 / x64 模拟器）
+    cands += [os.path.join(ROOT, "release", "deepsleep-%s-android-arm64.apk" % version),
+              os.path.join(ROOT, "release", "deepsleep-%s-android-x64.apk" % version)]
     # 分片合并器（Gitee 把 Setup 切成 .part1/.part2 后，用户用它拼回整包并校验）
     cands += [os.path.join(ROOT, "release", "deepsleep-merge-setup.exe")]
     plan = []

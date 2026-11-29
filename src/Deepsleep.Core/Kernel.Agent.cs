@@ -51,7 +51,8 @@ public sealed partial class Kernel
 
     private string AgentStatusText()
     {
-        string backend = _agent.Backend switch
+        // 内置「默认」下不报模型名（状态栏也是界面的一部分）
+        string backend = HideModelTag ? "默认（内置融合 Agent）" : _agent.Backend switch
         {
             "api" => $"外部 API（{_config.ApiModel}）",
             "llm" => $"本地 Ollama（{_config.OllamaModel}）",
@@ -239,7 +240,7 @@ public sealed partial class Kernel
                 ImagePath = isVisionResult ? visionImagePath : m.ImagePath,
                 VideoPath = m.VideoPath,
                 // 「谁答的」标在气泡下方：Router 和 Worker 用不同模型时，用户能直接看出这一条是哪个模型给的
-                Model = isUser ? "" : _agent.ModelTag,
+                Model = isUser ? "" : ShownModelTag(_agent),
                 SessionId = sid,
                 TimeStr = Now(),
                 ShowTime = ShouldShowTime(),
@@ -278,7 +279,7 @@ public sealed partial class Kernel
                     AvatarText = "AI",
                     SelfAvatarText = "你",
                     AvatarColor = "#4A90D9",
-                    Model = _agent.ModelTag,
+                    Model = ShownModelTag(_agent),
                     SessionId = sid,
                     TimeStr = Now(),
                     ShowTime = ShouldShowTime(),
@@ -296,7 +297,7 @@ public sealed partial class Kernel
     private void PatchStreamModel(int sid)
     {
         if (!_streamItems.TryGetValue(sid, out var it)) return;
-        string tag = _agent.ModelTag;
+        string tag = ShownModelTag(_agent);
         if (string.IsNullOrWhiteSpace(tag) || it.Model == tag) return;
         it.Model = tag;
         Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = it.Id, model = tag });

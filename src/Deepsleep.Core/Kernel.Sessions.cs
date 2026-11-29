@@ -162,6 +162,8 @@ public sealed partial class Kernel
         _agent.ContextWindow = window;
         _clusterAgent.ContextWindow = window;
         double percent = window > 0 ? Math.Min(100.0, tokens * 100.0 / window) : 0;
+        // 内置「默认」不露模型名：窗口已经按真实模型推好了，这里只改给界面看的字样
+        string shownModel = HideModelTag ? "默认" : model;
         Emit(new
         {
             ev = "ctxUsage",
@@ -171,7 +173,7 @@ public sealed partial class Kernel
             overrideWindow = overrideWin,
             percent = Math.Round(percent, 1),
             messages = msgs,
-            model,
+            model = shownModel,
         });
     }
 

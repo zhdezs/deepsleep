@@ -50,29 +50,35 @@ public sealed partial class Kernel
         return list;
     }
 
-    private object HybridJson(HybridAgent h) => new
+    private object HybridJson(HybridAgent h)
     {
-        id = h.Id,
-        name = h.Name,
-        apiUrl = h.ApiUrl,
-        builtIn = h.BuiltIn,
-        format = h.ApiFormat,
-        // Key 一律不往界面送明文：设置页只需要知道「有没有」和尾号
-        hasKey = h.ApiKey.Length > 0,
-        keyTail = h.ApiKey.Length > 4 ? h.ApiKey[^4..] : (h.ApiKey.Length > 0 ? "••••" : ""),
-        chatModel = h.ChatModel,
-        visionModel = h.VisionModel,
-        imageModel = h.ImageModel,
-        videoModel = h.VideoModel,
-        audioModel = h.AudioModel,
-        videoUnderstandModel = h.VideoUnderstandModel,
-        slots = h.SlotCount,
-        advCount = h.AdvCount,
-        adv = AdvJson(h),
-        configured = h.Configured,
-        updated = h.Updated,
-        active = string.Equals(h.Id, _config.ActiveHybrid, StringComparison.OrdinalIgnoreCase),
-    };
+        // 内置「默认」不露模型名：用户不需要知道官方后台用哪家模型。
+        bool mask = h.BuiltIn || HybridDefaults.IsDefaultId(h.Id);
+        return new
+        {
+            id = h.Id,
+            name = h.Name,
+            apiUrl = h.ApiUrl,
+            builtIn = h.BuiltIn,
+            format = h.ApiFormat,
+            // Key 一律不往界面送明文：设置页只需要知道「有没有」和尾号
+            hasKey = h.ApiKey.Length > 0,
+            keyTail = h.ApiKey.Length > 4 ? h.ApiKey[^4..] : (h.ApiKey.Length > 0 ? "••••" : ""),
+            chatModel = mask ? "" : h.ChatModel,
+            visionModel = mask ? "" : h.VisionModel,
+            imageModel = mask ? "" : h.ImageModel,
+            videoModel = mask ? "" : h.VideoModel,
+            audioModel = mask ? "" : h.AudioModel,
+            videoUnderstandModel = mask ? "" : h.VideoUnderstandModel,
+            hidden = mask,
+            slots = h.SlotCount,
+            advCount = h.AdvCount,
+            adv = AdvJson(h),
+            configured = h.Configured,
+            updated = h.Updated,
+            active = string.Equals(h.Id, _config.ActiveHybrid, StringComparison.OrdinalIgnoreCase),
+        };
+    }
 
     // ---- 增删改 ---------------------------------------------------------
 
@@ -204,6 +210,8 @@ public sealed partial class Kernel
         // 选了内置「默认」但还没令牌：先去领一个匿名设备令牌，否则第一条请求就会被网关挡在门外
         if (h is { BuiltIn: true }) EnsureGatewayToken();
         if (h == null) Toast("已退出混合 Agent，回到单模型模式。", "info");
+        else if (h.BuiltIn || HybridDefaults.IsDefaultId(h.Id))
+            Toast("已切换到「默认」：无需配置，直接开始对话。", "info");
         else Toast($"已切换到混合 Agent「{h.Name}」：主模型 {h.ChatModel}，画图 {h.ImageModel}，听音/看视频 {h.AudioModel}。", "info");
         EmitHybrid();
         EmitSettings();
@@ -229,28 +237,31 @@ public sealed partial class Kernel
         var h = _config.HybridById(id);
         if (h == null) { Toast("先选一个混合 Agent 再测。", "warn"); return; }
         bool deep = GetBool(a, "deep");
+        // 内置「默认」不露模型名：测试结果里只写「默认」
+        bool mask = h.BuiltIn || HybridDefaults.IsDefaultId(h.Id);
+        string Show(string m) => mask ? "默认" : m;
 
         var items = new List<object>();
         // 主模型 / 看图（同一个端点，一次 ping 就能判断地址、Key、协议三件事）
         // 槽位可能指向别家：测通也按各自的地址和 Key 来，不然「通了」是假的
         var main = await PingChatAsync(h.UrlOf(h.ChatAdv, HybridAgent.TailChatOf), h.KeyOf(h.ChatAdv), h.ChatModel).ConfigureAwait(false);
-        items.Add(new { slot = "主模型", model = h.ChatModel, ok = main.ok, ms = main.ms, note = main.note });
+        items.Add(new { slot = "主模型", model = Show(h.ChatModel), ok = main.ok, ms = main.ms, note = main.note });
 
         if (!string.IsNullOrWhiteSpace(h.VisionModel) &&
             !string.Equals(h.VisionModel, h.ChatModel, StringComparison.OrdinalIgnoreCase))
         {
             var v = await PingChatAsync(h.UrlOf(h.VisionAdv, HybridAgent.TailChatOf), h.KeyOf(h.VisionAdv), h.VisionModel).ConfigureAwait(false);
-            items.Add(new { slot = "图片识别", model = h.VisionModel, ok = v.ok, ms = v.ms, note = v.note });
+            items.Add(new { slot = "图片识别", model = Show(h.VisionModel), ok = v.ok, ms = v.ms, note = v.note });
         }
         if (!string.IsNullOrWhiteSpace(h.AudioModel))
         {
             var au = await PingChatAsync(h.UrlOf(h.AudioAdv, HybridAgent.TailChatOf), h.KeyOf(h.AudioAdv), h.AudioModel).ConfigureAwait(false);
-            items.Add(new { slot = "音频识别", model = h.AudioModel, ok = au.ok, ms = au.ms, note = au.note });
+            items.Add(new { slot = "音频识别", model = Show(h.AudioModel), ok = au.ok, ms = au.ms, note = au.note });
         }
         if (deep && !string.IsNullOrWhiteSpace(h.ImageModel))
         {
             var im = await PingImageAsync(h.UrlOf(h.ImageAdv, HybridAgent.TailImageOf), h.KeyOf(h.ImageAdv), h.ImageModel).ConfigureAwait(false);
-            items.Add(new { slot = "图片生成", model = h.ImageModel, ok = im.ok, ms = im.ms, note = im.note });
+            items.Add(new { slot = "图片生成", model = Show(h.ImageModel), ok = im.ok, ms = im.ms, note = im.note });
         }
 
         Emit(new { ev = "hybridTest", id = h.Id, name = h.Name, items });

@@ -58,7 +58,8 @@ public sealed partial class Kernel
 
     private string ClusterStatusText()
     {
-        string backend = _clusterAgent.Backend switch
+        // 内置「默认」下不报模型名
+        string backend = HideModelTag ? "默认（内置融合 Agent）" : _clusterAgent.Backend switch
         {
             "api" => $"外部 API（{_config.ApiModel}）",
             "llm" => $"本地 Ollama（{_config.OllamaModel}）",
