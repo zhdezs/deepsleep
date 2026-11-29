@@ -1,21 +1,13 @@
-﻿/* deepsleep · macOS 风格界面（浅色 / 深色两套变量） */
+﻿/* deepsleep · macOS 风格界面（只有浅色一套，深色模式已移除） */
 :root { --blue: #007AFF; --radius: 16px; --side-w: 240px; }
 
-body.light {
+:root {
   --bg: #EDEDF0; --panel: rgba(247,247,249,.80); --side: rgba(238,238,241,.70);
   --text: #1D1D1F; --muted: #86868B; --border: rgba(0,0,0,.10);
   --bubble: #E9E9EB; --self: #007AFF; --self-text: #fff;
   --input: #FFFFFF; --hover: rgba(0,0,0,.055); --sel: rgba(0,0,0,.10);
   --card: #FFFFFF; --code: rgba(0,0,0,.05); --shadow: 0 10px 30px rgba(0,0,0,.18);
   --chipbg: rgba(0,0,0,.05); --chipon: rgba(0,122,255,.12); --ring: rgba(0,122,255,.14);
-}
-body.dark {
-  --bg: #1C1C1E; --panel: rgba(40,40,43,.80); --side: rgba(30,30,33,.72);
-  --text: #F2F2F7; --muted: #98989D; --border: rgba(255,255,255,.13);
-  --bubble: #3A3A3C; --self: #0A84FF; --self-text: #fff;
-  --input: #2C2C2E; --hover: rgba(255,255,255,.075); --sel: rgba(255,255,255,.14);
-  --card: #2C2C2E; --code: rgba(255,255,255,.09); --shadow: 0 10px 30px rgba(0,0,0,.5);
-  --chipbg: rgba(255,255,255,.08); --chipon: rgba(10,132,255,.26); --ring: rgba(10,132,255,.22);
 }
 
 * { box-sizing: border-box; }
@@ -56,7 +48,6 @@ input, textarea, select { font: inherit; color: inherit; }
   background: var(--card); opacity: 1; font-weight: 600;
   box-shadow: 0 1px 3px rgba(0,0,0,.16);
 }
-body.dark .seg button.on { background: #636366; }
 .tb-right { display: flex; align-items: center; gap: 6px; }
 /* 线性图标，颜色跟随文字 */
 .ico {
@@ -65,8 +56,6 @@ body.dark .seg button.on { background: #636366; }
   stroke-linecap: round; stroke-linejoin: round;
 }
 .bar-icon .ico { width: 18px; height: 18px; }
-body.dark .only-light { display: none; }
-body.light .only-dark { display: none; }
 .icon {
   width: 30px; height: 30px; border-radius: 8px; font-size: 14px;
   display: flex; align-items: center; justify-content: center; opacity: .82;
@@ -340,7 +329,7 @@ body.light .only-dark { display: none; }
 .bar-icon:hover { background: var(--hover); opacity: 1; }
 .bar-icon.plus { font-size: 19px; font-weight: 400; }
 
-/* 权限模式：白底黑描边的药丸，和截图一致（深色主题下自动反色） */
+/* 权限模式：白底黑描边的药丸，和截图一致 */
 .mode-pill { display: inline-flex; }
 .mode-pill select {
   appearance: none; -webkit-appearance: none; height: 30px; max-width: 150px;
@@ -387,7 +376,7 @@ body.light .only-dark { display: none; }
   color: inherit;
 }
 .brand svg { width: 100%; height: 100%; display: block; }
-/* 认不出品牌的模型用自家图标（deepsleep.png）：圆角裁一下，别让白底块在深色主题里发亮 */
+/* 认不出品牌的模型用自家图标（deepsleep.png）：圆角裁一下，别让白底块太扎眼 */
 .brand img { width: 100%; height: 100%; display: block; object-fit: contain; }
 .brand.dsf { border-radius: 4px; overflow: hidden; }
 .brand.mono {
@@ -425,7 +414,7 @@ body.light .only-dark { display: none; }
 .plus-menu .menu-item input { display: none; }
 .plus-menu .menu-item:has(input:checked) { color: var(--blue); font-weight: 600; }
 .plus-menu .menu-sep { height: 1px; margin: 5px 6px; background: var(--border); }
-/* 思考强度：一行里塞四个档位小按钮，选中的用蓝色描边，别用实色填充（深色下会糊成一团） */
+/* 思考强度：一行里塞四个档位小按钮，选中的用蓝色描边，别用实色填充（实色会糊成一团） */
 .plus-menu .reason-row { justify-content: space-between; cursor: default; }
 .plus-menu .reason-row:hover { background: transparent; }
 .seg-mini { display: flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--chipbg); }
@@ -721,7 +710,7 @@ body.pet #agents { display: none; }
 /* ---------------- 应用内远程桌面 / 完整控制台 ----------------
    桌面端界面本身就是 WebView2/Photino 网页，远程桌面页也在对端内核上提供 HTTP。
    之前点「打开远程桌面」走 openUrl → 弹系统浏览器，等于又开一个外壳：会话不共享、
-   深色模式对不上、切回来还得 Alt+Tab。这里在本页面内用 iframe 承载，保持一个窗口。 */
+   主题对不上、切回来还得 Alt+Tab。这里在本页面内用 iframe 承载，保持一个窗口。 */
 #rdRoot {
   position: fixed; inset: 0; z-index: 200; display: flex; flex-direction: column;
   background: var(--bg); 
@@ -790,7 +779,7 @@ body.pet #agents { display: none; }
 .extrow.on { border-color: var(--blue); box-shadow: 0 0 0 2px var(--ring); }
 .extrow .extinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .extrow .extinfo b { font-size: 13px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-/* 小标签：深色默认 / 浅色默认 / 内置 */
+/* 小标签：内置 / 版本号 */
 .extrow .exttag {
   font-style: normal; font-size: 10.5px; font-weight: 500; line-height: 1.6;
   padding: 0 6px; border-radius: 99px;
@@ -807,7 +796,7 @@ body.pet #agents { display: none; }
 }
 /* 通用文本/下拉输入：连接器的令牌行、触发器的添加行都用它。
    以前只写在 .conn-token 下，触发器那行用 .conn-input 就拿不到样式 →
-   暗色主题里是「浏览器默认白底 + 继承来的浅色字」，等于看不见。 */
+   不然会落成「浏览器默认白底 + 继承来的浅色字」，等于看不见。 */
 .conn-input {
   flex: 1; min-width: 0; font: inherit; font-size: 12.5px;
   padding: 6px 9px; border-radius: 9px;

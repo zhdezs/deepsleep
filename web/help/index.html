@@ -12,11 +12,6 @@
   --blue:#0a84ff; --blue2:#0071e3; --shadow:0 12px 34px rgba(0,0,0,.10);
   --hover:rgba(0,0,0,.045); --soft:rgba(10,132,255,.09); --ok:#1a7f5a; --warn:#b45309;
 }
-@media (prefers-color-scheme: dark){
-  :root{ --bg:#000000; --card:#1c1c1e; --fg:#f5f5f7; --muted:#98989d; --line:rgba(255,255,255,.12);
-         --shadow:0 14px 40px rgba(0,0,0,.55); --hover:rgba(255,255,255,.07);
-         --soft:rgba(10,132,255,.16); --ok:#4ade9f; --warn:#fbbf24; }
-}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:70px}
 body{margin:0;background:var(--bg);color:var(--fg);
@@ -27,7 +22,6 @@ a:hover{text-decoration:underline}
 .wrap{max-width:1120px;margin:0 auto;padding:0 22px}
 nav{position:sticky;top:0;z-index:30;background:rgba(245,245,247,.82);backdrop-filter:saturate(180%) blur(20px);
   border-bottom:1px solid var(--line)}
-@media (prefers-color-scheme: dark){nav{background:rgba(0,0,0,.76)}}
 nav .wrap{display:flex;align-items:center;gap:16px;height:52px}
 .logo{font-weight:700;font-size:15px;display:flex;align-items:center;gap:7px;color:var(--fg)}
 .logo i{width:9px;height:9px;border-radius:50%;background:linear-gradient(135deg,#0a84ff,#5e5ce6);display:inline-block}
@@ -207,7 +201,7 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
     <a href="#modes">5 · 工作模式与极速模式</a>
     <a href="#tools">6 · 内置工具清单</a>
     <a href="#ext">7 · 扩展包 .dslt / .dslp</a>
-    <a href="#theme">8 · 主题与皮肤</a>
+    <a href="#theme">8 · 外观与皮肤</a>
     <a href="#kb">9 · 知识库</a>
     <a href="#memory">10 · 记忆 / 技能 / 拆分任务</a>
     <a href="#remote">11 · 超级连接与超远程提问</a>
@@ -332,7 +326,6 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
   <h2>4 · 界面导览</h2>
   <div class="tw"><table>
     <tr><th>位置</th><th>作用</th></tr>
-    <tr><td>顶栏主题按钮</td><td>切换浅色和深色，整套 CSS 一起换掉，见第 8 节</td></tr>
     <tr><td>顶栏链接按钮</td><td>超级连接：配对码、远程桌面</td></tr>
     <tr><td>顶栏设置按钮</td><td>设置分五页：模型、图像、视频、扩展、其他</td></tr>
     <tr><td>左栏</td><td>会话列表、搜索、新建，底部是「记忆」和「技能」</td></tr>
@@ -394,7 +387,7 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
   <p class="sub">两种包都是 zip。工具包加能力，皮肤包改外观，装过 deepsleep 的电脑双击就能装。</p>
   <div class="grid">
     <div class="card"><h4><code>.dslt</code>自定义工具</h4><p>根目录放 <code>manifest.json</code>和入口脚本。运行时可以指定 python、cmd、powershell、node，输入通过第一个参数或环境变量 <code>DEEPSLEEP_TOOL_INPUT</code>传入，stdout 直接当结果。比如科学计算器、单位换算、批量改名。</p></div>
-    <div class="card"><h4><code>.dslp</code>皮肤包</h4><p>根目录放 <code>theme.json</code>，可选 CSS。能改配色变量、圆角、背景，也能写 <code>@keyframes</code>做动效。皮肤是叠加层，不会替换深色或浅色主题自带的 CSS。</p></div>
+    <div class="card"><h4><code>.dslp</code>皮肤包</h4><p>根目录放 <code>theme.json</code>，可选 CSS。能改配色变量、圆角、背景，也能写 <code>@keyframes</code>做动效。皮肤是叠加层，不会替换内置 CSS。</p></div>
   </div>
   <h3>三种做法</h3>
   <div class="step"><b class="n">1</b><div><b>双击安装</b>。安装程序已经把两种扩展名关联到 deepsleep，双击 <code>.dslt</code>或 <code>.dslp</code>就会装。应用正在运行时不弹第二个窗口，切回窗口会自动重新扫盘。也可以右键「打开方式」选 deepsleep。</div></div>
@@ -407,21 +400,16 @@ footer{padding:30px 0 50px;color:var(--muted);font-size:12.5px;text-align:center
 
 <!-- 8 -->
 <section id="theme">
-  <h2>8 · 主题与皮肤</h2>
-  <p class="sub">深色和浅色各有一整套 CSS，不是同一套换几个变量。</p>
-  <div class="tw"><table>
-    <tr><th>模式</th><th>内置 CSS</th><th>长什么样</th></tr>
-    <tr><td>深色</td><td><code>theme-dark.css</code> · dsh 深眠</td><td>漂移氛围光、星点、流光用户气泡、工具光条、输入框聚焦光环</td></tr>
-    <tr><td>浅色</td><td><code>theme-light.css</code> · dsh 晨光</td><td>雾白画布、墨绿强调色、柔和的玻璃高光、克制的淡入动效</td></tr>
-  </table></div>
-  <p>点右上角切换，整套启停，立即生效，不用重载。两套都跟随系统的「减少动态效果」设置，上次的选择会被记住。</p>
+  <h2>8 · 外观与皮肤</h2>
+  <p class="sub">界面只有一套内置 CSS，不跟系统深浅色变，也没有切换按钮。</p>
+  <p>内置样式分两层：<code>ui/style.css</code> 定变量和骨架，<code>ui/theme.css</code> 是完整的一套视觉设计。两处都跟随系统的「减少动态效果」设置。</p>
   <h3>皮肤是叠加层</h3>
   <ul>
-    <li>装了 <code>.dslp</code>皮肤后，它盖在当前模式之上。切换主题不会把它换掉，皮肤也不会反过来改主题。</li>
-    <li>配色不搭的话，点「关闭叠加皮肤，恢复当前模式默认」就回到上面两套之一。</li>
-    <li>内置的两套 CSS 不是扩展包，不需要也不能安装或删除。</li>
+    <li>装了 <code>.dslp</code> 皮肤后，它盖在内置样式之上，不改结构。</li>
+    <li>配色不搭的话，点「关闭叠加皮肤，恢复内置样式」就回到原样。</li>
+    <li>内置的这套 CSS 不是扩展包，不需要也不能安装或删除。</li>
   </ul>
-  <div class="note">想改自带样式，直接编辑 <code>ui/theme-dark.css</code>或 <code>ui/theme-light.css</code>。两套都是全局选择器，同时只启用一份，互不干扰。</div>
+  <div class="note">想改自带样式，直接编辑 <code>ui/style.css</code> 或 <code>ui/theme.css</code>。</div>
 </section>
 
 <!-- 9 -->
@@ -536,7 +524,7 @@ deepsleep-core.exe --install-ext "D:\work\科学计算器.dslt"</code></pre>
     <tr><td>生成视频失败</td><td>视频不在免费额度里，需要自己的 Key。检查「设置 → 视频」里的接口地址、模型名和轮询方式。</td></tr>
     <tr><td>模型不调用工具，只会聊天</td><td>确认模式不是 <code>chat</code>。极速模式也能调工具。模型本身太弱的话，换成支持 function calling 的。</td></tr>
     <tr><td>「操作电脑」截图是空的</td><td>需要真实的交互桌面会话。远程或服务会话里没有可截图的桌面，屏幕宽度为 0。</td></tr>
-    <tr><td>皮肤点了没生效</td><td>皮肤是叠加层，不会重载整页。先看 <code>data\ext.log</code>确认命令到了内核。内置的两套主题 CSS 不需要「使用」。</td></tr>
+    <tr><td>皮肤点了没生效</td><td>皮肤是叠加层，不会重载整页。先看 <code>data\ext.log</code>确认命令到了内核。内置 CSS 不需要「使用」。</td></tr>
     <tr><td>Linux 打不开窗口</td><td>装 <code>libwebkit2gtk-4.1-0</code>。纯服务器加 <code>--headless</code>，用浏览器连。</td></tr>
     <tr><td>macOS 提示已损坏</td><td>这是用 .dmg 安装才会遇到的，.dmg 已经下线。改用 <code>deepsleep-core-*-osx-*.tar.gz</code>内核版。</td></tr>
   </table></div>

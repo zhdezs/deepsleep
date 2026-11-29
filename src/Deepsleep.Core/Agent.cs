@@ -1154,10 +1154,10 @@ public sealed partial class Agent
         "   stdout 原样作为结果返回；退出码非 0 视为失败；超时 5 分钟；DEEPSLEEP_DATA 指向 data 目录。\n" +
         "示例 manifest.json：{\"id\":\"sci-calc\",\"name\":\"科学计算器\",\"version\":\"1.0.0\",\"author\":\"me\",\"description\":\"算数学表达式\",\"entry\":\"main.py\",\"runtime\":\"python\"}\n" +
         "B) .dslp 皮肤（只改外观，不执行代码）\n" +
-        "   theme.json：id、name、base（light|dark，只是建议搭配的模式，不会强制切主题）、vars（CSS 变量表）、css（可选，相对路径）、wallpaper（可选）、version、author、description。\n" +
-        "注意：亮/暗模式各有一套固有 CSS（ui/theme-dark.css 与 theme-light.css），皮肤只是叠加层，不会替换它们；不要写 defaultFor / builtin 字段（已废弃）。\n" +
+        "   theme.json：id、name、vars（CSS 变量表）、css（可选，相对路径）、wallpaper（可选）、version、author、description。\n" +
+        "注意：界面只有一套内置 CSS（ui/style.css + ui/theme.css），皮肤只是叠加层，不会替换它们；不要写 base / defaultFor / builtin 字段（已废弃）。\n" +
         "可覆盖变量：--bg --panel --side --text --muted --border --bubble --self --self-text --input --hover --sel --card --code --shadow --chipbg --chipon --ring --radius\n" +
-        "变量必须挂在 body.skin-on 作用域下才能压过主题类；css 会被原样注入页面，动效写 @keyframes 再挂到：.row .bubble .bubble.tool .bubble.thinking .avatar .row.self .composer\n" +
+        "变量必须挂在 body.skin-on 作用域下才能压过内置样式；css 会被原样注入页面，动效写 @keyframes 再挂到：.row .bubble .bubble.tool .bubble.thinking .avatar .row.self .composer\n" +
         "做法（必须按这三步，不要只把内容贴在聊天里）：\n" +
         "1) 「写入文件」把清单和脚本写到同一个目录（例如 D:\\ds\\my-tool\\manifest.json 与 main.py）\n" +
         "2) 「制作扩展」{\"类型\":\"tool\",\"目录\":\"D:\\ds\\my-tool\",\"输出\":\"D:\\ds\\my-tool.dslt\"}（皮肤类型写 skin，扩展名 .dslp）\n" +

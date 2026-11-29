@@ -822,15 +822,6 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         Toast("思考强度：" + name, "info");
     }
 
-    private void SetTheme(string theme)
-    {
-        _config.Theme = theme == "dark" ? "dark" : "light";
-        _config.Save();
-        // 两套主题 CSS 是前端按 <link disabled>即时启停的，跟 activeSkin 无关：
-        // 用户自己装的第三方皮肤继续叠加在当前模式上，不因为切主题被换掉。
-        Emit(new { ev = "theme", theme = _config.Theme });
-    }
-
     private void SetAutoCheck(bool on)
     {
         _config.AutoCheckUpdate = on;

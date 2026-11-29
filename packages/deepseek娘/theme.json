@@ -4,7 +4,6 @@
   "version": "1.0.0",
   "author": "deepsleep",
   "description": "深海蓝紫配色 + 柔光气泡 + 呼吸动效，给 deepsleep 换一身 DeepSeek 风格的皮肤。",
-  "base": "dark",
   "vars": {
     "--bg": "#070d1a",
     "--panel": "rgba(14,22,42,.82)",

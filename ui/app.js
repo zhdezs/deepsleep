@@ -1031,14 +1031,6 @@ function setTabUI(t) {  // 集群标签页已撤掉，界面永远停在「AI �
   document.querySelector('#composer').dataset.tab = S.tab;
 }
 
-function setTheme(t) {
-  const dark = t === 'dark';
-  document.body.classList.toggle('dark', dark);
-  document.body.classList.toggle('light', !dark);
-  // 亮/暗各有一整套固有 CSS（theme-dark.css / theme-light.css），全局选择器
-  // 不能同时生效，按主题只启用一份；切主题即时生效，不用重载界面。
-  if (typeof window.__setThemeCss === 'function') window.__setThemeCss(dark ? 'dark' : 'light');
-}
 /* ---------------- Agent 名片（集群） ---------------- */
 let agentCardSid = 0;
 const stCls = s => s === '运行中' ? 'run' : s === '完成' ? 'done' : s === '失败' ? 'bad' :
@@ -1207,7 +1199,6 @@ function handleEvent(m) {
       }
       S.pet = m.pet !== false; S.update = m.update || null;
       applySettings();
-      setTheme(m.theme);
       setTabUI(m.tab || 0);
       S.convs = m.convs || []; S.conv = m.conv; S.items = m.items || [];
       S.agents = m.agents || [];
@@ -1256,7 +1247,6 @@ function handleEvent(m) {
         paintUsage(m.usage); paintChannel(m.usage);
       }
       break;
-    case 'theme': setTheme(m.theme); break;
     case 'mode': $('#mode').value = m.mode; break;
     case 'fast': $('#tgFast').checked = !!m.on; break;
     case 'local': $('#tgLocal').checked = !!m.on; break;
@@ -1351,7 +1341,7 @@ function handleEvent(m) {
         if ($('#apiUrl')) $('#apiUrl').value = m.url || '';
         if (m.format && $('#apiFormat')) $('#apiFormat').value = m.format;
         if (out) {
-          // 用主题变量，深浅色都对；写死绿色在浅色下会发灰
+          // 用主题变量，换配色也不用改这里；写死绿色在浅底上会发灰
           out.style.color = 'var(--blue)';
           out.textContent = '已绑定 ' + m.provider + '，Key 已保存（尾号 ' + (m.keyTail || '') + '）。'
             + '下面已经自动拉回模型列表，挑一个再点「保存」即可。';
@@ -1608,7 +1598,7 @@ function stopSlPoll() { if (slTimer) { clearInterval(slTimer); slTimer = null; }
 
 /* ---------------- 应用内远程桌面 / 完整控制台 ----------------
    桌面端界面本身就是 WebView2 / Photino 网页，再走 openUrl 会拉起系统浏览器 ——
-   等于又开一个外壳：会话不共享、深色模式对不上、切回来还得 Alt+Tab，手机上更是直接
+   等于又开一个外壳：会话不共享、主题对不上、切回来还得 Alt+Tab，手机上更是直接
    跳出去回不来。这里在同一个窗口里用 iframe 承载对端页面。
    只有「在新窗口打开」才真的交给系统浏览器（用户主动要的时候）。 */
 const RD_URL = { url: '', title: '' };
@@ -1741,9 +1731,8 @@ function updateSl(st) {
 }
 
 /* ---------------- 设置 ---------------- */
-/* 第三方 .dslp 皮肤：叠加在「亮/暗模式固有 CSS」之上的可选层。
-   注意：深浅色由 setTheme() 独占控制，这里绝不再改 body 的 light/dark，
-   否则皮肤一注入就把主题掰回去，两套主题 CSS 会错乱。 */
+/* 第三方 .dslp 皮肤：叠加在内置界面样式之上的可选层。
+   皮肤只许改 CSS 变量和自己的类，别动 body 的类名（body.skin-on 除外）。 */
 function applySkin(sk) {
   let st = document.getElementById('skinStyle');
   if (!sk) {
@@ -1758,9 +1747,9 @@ function applySkin(sk) {
   }
   document.body.classList.add('skin-on');
   const vars = Object.entries(sk.vars || {}).map(([k, v]) => k + ':' + v + ';').join('');
-  //  必须挂到 body.skin-on 上：主题变量在 body.light / body.dark（0,1,1），
-  //   直接写 body{--bg:…}（0,0,1）会被压掉；skin-on 同为 (0,1,1) 但本 <style>
-  //   后插入，能覆盖主题默认值 —— 这正是「皮肤叠加层」该有的优先级。
+  //  必须挂到 body.skin-on 上：内置变量定义在 body{}（0,0,1），
+  //   直接写 body{--bg:…} 同样是 (0,0,1) 不一定赢；skin-on 是 (0,1,1) 且本 <style>
+  //   后插入，能盖住默认值 —— 这正是「皮肤叠加层」该有的优先级。
   const scope = 'body.skin-on';
   let css = (vars ? scope + '{' + vars + '}' : '') + '\n' + (sk.css || '');
   if (sk.wallpaper) {
@@ -1853,7 +1842,6 @@ function applySettings() {
   if ($('#tgLocal')) $('#tgLocal').checked = !!s.local;
   if ($('#tgSearch')) $('#tgSearch').checked = !!s.search;
   paintReasoning(s.reasoning);
-  if (s.theme) setTheme(s.theme);
   applySkin(s.skin);    // 皮肤：没启用就传 null，等价于清掉自定义样式
   renderToolBar();      // 右下角工具清单（含已装的自定义工具）
   renderModelLabel();   // 顶部「 模型」始终显示当前模型
@@ -2087,7 +2075,7 @@ function openLogin() {
 
   if (h.bound) {
     note('已登录：' + (h.account || '未知账号'), 'login-ok');
-    note('额度按这个账号算。换电脑登录同一个账号，设置（模型、供应商、混合 Agent、主题）也会跟过来。');
+    note('额度按这个账号算。换电脑登录同一个账号，设置（模型、供应商、混合 Agent）也会跟过来。');
     const r = rows();
     r.appendChild(btn('刷新额度', () => call('gatewayUsage')));
     r.appendChild(btn('打开设置', () => { closeModal(); openSettings(S.settings, 0); }));
@@ -2891,7 +2879,7 @@ function openSettings(fresh, tabIdx) {
   }
 
   sect('皮肤（.dslp）');
-  pane.appendChild(hintEl('亮色 / 暗色模式各有一套自带 CSS（在右上角切换）。这里装的是叠加层：可以改配色、圆角、背景，还能加自定义动效（CSS @keyframes），会盖在当前模式之上。双击 .dslp 安装，然后点「使用」。'));
+  pane.appendChild(hintEl('界面有内置的一套 CSS。这里装的是叠加层：可以改配色、圆角、背景，还能加自定义动效（CSS @keyframes），会盖在内置样式之上。双击 .dslp 安装，然后点「使用」。'));
   const extSkins = s.extSkins || [];
   if (!extSkins.length) {
     pane.appendChild(hintEl('还没有安装皮肤，当前用的就是模式的自带样式。'));
@@ -2907,9 +2895,8 @@ function openSettings(fresh, tabIdx) {
       const row = document.createElement('div');
       row.className = 'extrow' + (s.activeSkin === sk.id ? ' on' : '');
       row.innerHTML = '<div class="extinfo"><b>' + esc(sk.name) + '</b><span>' +
-        esc(sk.description || '（没有说明）') + '</span><em>建议搭配：' +
-        (esc(sk.baseTheme) === 'light' ? '浅色' : '深色') + '模式' +
-        (sk.version ? ' · v' + esc(sk.version) : '') + '</em></div>';
+        esc(sk.description || '（没有说明）') + '</span><em>' +
+        (sk.version ? 'v' + esc(sk.version) : '') + '</em></div>';
       const use = document.createElement('button');
       use.className = 'btn sm' + (s.activeSkin === sk.id ? '' : ' pri');
       use.textContent = s.activeSkin === sk.id ? '使用中（再点一次重新应用）' : '使用';
@@ -2929,7 +2916,7 @@ function openSettings(fresh, tabIdx) {
       row.appendChild(del);
       pane.appendChild(row);
     });
-    pane.appendChild(hintEl('皮肤只叠加、不替换模式自带 CSS；切换主题时皮肤会保留，如果配色不搭，关掉皮肤即可。'));
+    pane.appendChild(hintEl('皮肤只叠加、不替换内置 CSS；配色不搭就关掉皮肤。'));
   }
 
   sect('安装扩展包');
@@ -3230,7 +3217,7 @@ function buildHybridPane(pane, s) {
     const syncLine = document.createElement('div');
     syncLine.className = 'hquota';
     syncLine.id = 'gwSyncLine';
-    syncLine.textContent = S.gatewaySync || '换电脑登录同一个账号，设置（模型、供应商、混合 Agent、主题）自动跟过来。';
+    syncLine.textContent = S.gatewaySync || '换电脑登录同一个账号，设置（模型、供应商、混合 Agent）自动跟过来。';
     acct.appendChild(syncLine);
 
     // 密钥同步的前提是「这次会话里输过密码」：同步密钥由密码派生，服务器只存密文
@@ -3658,7 +3645,6 @@ function bind(id, ev, fn) {
 
 function wire() {
   bind('seg', 'onclick', e => { const b = e.target.closest('button'); if (b) call('tab', { tab: +b.dataset.tab }); });
-  bind('btnTheme', 'onclick', () => call('setTheme', { theme: document.body.classList.contains('dark') ? 'light' : 'dark' }));
   bind('btnSettings', 'onclick', () => openSettings());
   // 顶栏账号入口：没登录 → 登录弹窗；已登录 → 直接跳到设置里的账号区
   bind('btnLogin', 'onclick', () => {

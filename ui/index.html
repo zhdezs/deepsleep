@@ -18,7 +18,7 @@
 })();
 </script>
 </head>
-<body class="light">
+<body>
 <div id="app">
 
   <header id="topbar">
@@ -31,10 +31,6 @@
       <button id="btnLogin" class="pill login-pill">登录</button>
       <!-- 语言开关放顶栏：英文用户进来第一眼就该看到，不能让他们先去中文设置页里翻 -->
       <button id="btnLang" class="pill" data-tt="界面语言 / Language">EN</button>
-      <button id="btnTheme" class="icon" data-tt="切换深浅色">
-        <svg class="ico only-dark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6l1.4 1.4M17 17l1.4 1.4M18.4 5.6L17 7M7 17l-1.4 1.4"/></svg>
-        <svg class="ico only-light" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
-      </button>
       <button id="btnLink" class="icon" data-tt="超级连接（配对码 / 远程桌面）">
         <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M10.2 13.8a4 4 0 0 0 5.7 0l2-2a4 4 0 0 0-5.7-5.7l-1 1"/><path d="M13.8 10.2a4 4 0 0 0-5.7 0l-2 2a4 4 0 0 0 5.7 5.7l1-1"/></svg>
       </button>
@@ -180,24 +176,8 @@
     return l;
   }
   css('style.css', 'baseCss');
-  // 两套主题都是全局选择器，只能启用一份。
-  var themeLinks = {
-    dark: css('theme-dark.css', 'themeDarkCss'),
-    light: css('theme-light.css', 'themeLightCss')
-  };
-  var remembered = 'dark';
-  try { remembered = localStorage.getItem('ds-theme') || 'dark'; } catch (e) { }
-  window.__setThemeCss = function (t) {
-    var dark = t === 'dark';
-    themeLinks.dark.media = dark ? 'all' : 'not all';
-    themeLinks.light.media = dark ? 'not all' : 'all';
-    themeLinks.dark.disabled = !dark;
-    themeLinks.light.disabled = dark;
-    try { localStorage.setItem('ds-theme', dark ? 'dark' : 'light'); } catch (e) { }
-  };
-  window.__setThemeCss(remembered);
-  document.body.classList.toggle('dark', remembered === 'dark');
-  document.body.classList.toggle('light', remembered !== 'dark');
+  // 只有一套界面样式（深色模式已移除），没有什么要切换的。
+  css('theme.css', 'themeCss');
 
   // 图标表和识别规则要在 app.js 之前就位，首屏画模型药丸时用。
   // i18n.js 必须在 app.js 之前：app.js 一加载就会用到 T()。

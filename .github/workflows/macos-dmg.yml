@@ -28,6 +28,8 @@ permissions:
 
 jobs:
   dmg:
+    # macos-14 这个运行器配置在 2026-11 之后已不被支持（报
+    # "The configuration 'macos-14-arm64-us-default' is not supported"），改用 macos-latest。
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4

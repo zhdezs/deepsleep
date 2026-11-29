@@ -438,25 +438,6 @@ public static class ExtensionStore
             CopyDir(d, Path.Combine(dest, Path.GetFileName(d)));
     }
 
-    /// <summary>某个主题模式（light / dark）的内置默认皮肤 id；没有就返回空串。</summary>
-    public static string DefaultSkinFor(string dataDir, string theme)
-    {
-        foreach (var s in Skins(dataDir))
-            if (s.DefaultFor.Length > 0 && s.DefaultFor == theme) return s.Id;
-        return "";
-    }
-
-/// <summary>切主题或启动时决定挂哪套皮肤。</summary>
-    public static string ResolveSkinForTheme(string dataDir, string theme)
-    {
-        if (LoadIndex(dataDir).SkinOff) return "";    // 用户明确关掉了皮肤
-        string dflt = DefaultSkinFor(dataDir, theme);
-        var cur = ActiveSkin(dataDir);
-        if (cur == null) return dflt;
-        if (cur.DefaultFor.Length > 0) return cur.DefaultFor == theme ? cur.Id : dflt;
-        return cur.Id;
-    }
-
     // ---- 制作包 ----
 
     /// <summary>把一个目录打成 .dslt / .dslp（zip）。给 AI 造扩展用： 先写文件，再调这里打包，用户就能双击安装 / 直接安装。</summary>

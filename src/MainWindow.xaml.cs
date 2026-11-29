@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Log("内核初始化失败：" + ex); }
         StartCoreServer();
 
-        ApplyTheme(_kernel.Config.Theme == "dark");
+        ApplyTheme();   // 界面只有浅色一套（深色模式已移除），窗框固定浅色
         _ = StartWebAsync();
         ApplyPetVisibility();
 
@@ -84,10 +84,10 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { Log("自绘标题栏失败：" + ex.Message); }
     }
 
-    private void ApplyTheme(bool dark)
+    private void ApplyTheme()
     {
-        RootGrid.RequestedTheme = dark ? ElementTheme.Dark : ElementTheme.Light;
-        try { TitleBarDrag.Background = new SolidColorBrush(dark ? Color.FromArgb(255, 0x2B, 0x2B, 0x2E) : Color.FromArgb(255, 0xF6, 0xF6, 0xF7)); }
+        RootGrid.RequestedTheme = ElementTheme.Light;
+        try { TitleBarDrag.Background = new SolidColorBrush(Color.FromArgb(255, 0xF6, 0xF6, 0xF7)); }
         catch { }
         try
         {
@@ -97,7 +97,7 @@ public sealed partial class MainWindow : Window
             tb.ButtonInactiveBackgroundColor = Colors.Transparent;
             tb.ButtonHoverBackgroundColor = Color.FromArgb(0x33, 0x80, 0x80, 0x80);
             tb.ButtonPressedBackgroundColor = Color.FromArgb(0x55, 0x80, 0x80, 0x80);
-            var fg = dark ? Colors.White : Color.FromArgb(255, 0x33, 0x33, 0x33);
+            var fg = Color.FromArgb(255, 0x33, 0x33, 0x33);
             tb.ButtonForegroundColor = fg;
             tb.ButtonHoverForegroundColor = fg;
             tb.ButtonInactiveForegroundColor = Color.FromArgb(0x80, fg.R, fg.G, fg.B);

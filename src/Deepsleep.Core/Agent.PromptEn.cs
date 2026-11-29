@@ -81,10 +81,10 @@ public sealed partial class Agent
         "  non-zero exit code = failure; 5 min timeout; DEEPSLEEP_DATA points at the data dir.\n" +
         "  Example: {\"id\":\"sci-calc\",\"name\":\"Science Calc\",\"version\":\"1.0.0\",\"author\":\"me\",\"description\":\"Evaluate math expressions\",\"entry\":\"main.py\",\"runtime\":\"python\"}\n" +
         "B) .dslp skin (appearance only, no code execution)\n" +
-        "  theme.json: id, name, base (light|dark, a hint only), vars (CSS variable map), css (optional relative path), wallpaper (optional), version, author, description.\n" +
-        "  Skins are overlays; they do not replace ui/theme-dark.css or theme-light.css. Do not write defaultFor / builtin (removed).\n" +
+        "  theme.json: id, name, vars (CSS variable map), css (optional relative path), wallpaper (optional), version, author, description.\n" +
+        "  Skins are overlays; they do not replace the built-in ui/style.css + ui/theme.css. Do not write base / defaultFor / builtin (deprecated).\n" +
         "  Overridable vars: --bg --panel --side --text --muted --border --bubble --self --self-text --input --hover --sel --card --code --shadow --chipbg --chipon --ring --radius\n" +
-        "  Vars must be scoped under body.skin-on to win over the theme classes; css is injected as-is.\n" +
+        "  Vars must be scoped under body.skin-on to win over the built-in styles; css is injected as-is.\n" +
         "How to do it (all three steps, do not just paste files into chat):\n" +
         "1) write_file the manifest and script into one directory (e.g. D:\\ds\\my-tool\\manifest.json and main.py)\n" +
         "2) pack_extension {\"类型\":\"tool\",\"目录\":\"D:\\ds\\my-tool\",\"输出\":\"D:\\ds\\my-tool.dslt\"} (use skin / .dslp for skins)\n" +

@@ -9,7 +9,7 @@
  *   T('重新生成')                     → 有英文就返回英文，没有原样返回
  *   <button data-t="设置">            → applyDom() 时替换 textContent
  *   <input data-tp="搜索对话">         → 替换 placeholder
- *   <button data-tt="切换深浅色">      → 替换 title
+ *   <button data-tt="设置">           → 替换 title
  *
  * 语言来源：config.json 的 language 字段（zh / en），由 app.js 在收到 settings 时调 setLang()。
  */
@@ -20,7 +20,6 @@
     '发现新版本': 'Update available',
     '正在检查更新…': 'Checking for updates…',
     '已是最新版本': 'Up to date',
-    '切换深浅色': 'Toggle light / dark',
     '设置': 'Settings',
     '超级连接（配对码 / 远程桌面）': 'Super Link (pairing · remote desktop)',
 

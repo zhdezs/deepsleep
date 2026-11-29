@@ -40,7 +40,6 @@ public sealed class AppConfig
     public string CounterApiKey { get; set; } = "";
     public string CounterModel { get; set; } = "glm-4-flash-250414";
     public bool UseOllama { get; set; } = false;
-    public string Theme { get; set; } = "light";
     /// <summary>
     /// 语言：<c>zh</c>（默认）/ <c>en</c>。
     /// 它同时决定两件事：界面文案（ui/i18n.js 读它），以及模型收到的系统提示词语言
@@ -349,7 +348,6 @@ public sealed class AppConfig
                 if (root.TryGetProperty("useOllama", out var uo) || root.TryGetProperty("UseOllama", out uo))
                     if (uo.ValueKind == JsonValueKind.True || uo.ValueKind == JsonValueKind.False)
                         cfg.UseOllama = uo.GetBoolean();
-                if ((v = GetStr(root, "theme", "Theme")) != null) cfg.Theme = v;
                 // 下面几项早先只有写、没有读：隐藏了桌宠 / 选了线路，重启就白设了
                 if (root.TryGetProperty("petEnabled", out var pe) || root.TryGetProperty("PetEnabled", out pe))
                     if (pe.ValueKind == JsonValueKind.True || pe.ValueKind == JsonValueKind.False)

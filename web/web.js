@@ -625,11 +625,6 @@ function grow() {
   t.style.height = 'auto';
   t.style.height = Math.min(180, Math.max(38, t.scrollHeight)) + 'px';
 }
-function applyTheme() {
-  const dark = S.cfg.theme === 'dark';
-  document.body.classList.toggle('dark', dark);
-  document.body.classList.toggle('light', !dark);
-}
 function clearConv() {
   const c = conv();
   if (!c || !c.items.length) { toast('这个对话已经是空的'); return; }
@@ -646,15 +641,10 @@ function paintDrawBtn() {
 function init() {
   load();
   syncKey();
-  applyTheme();
   $('#btnSend').onclick = () => send();
   $('#btnRegen').onclick = () => regen();
   $('#btnNew').onclick = () => newConv(true);
   $('#btnSettings').onclick = () => openSettings();
-  $('#btnTheme').onclick = () => {
-    S.cfg.theme = S.cfg.theme === 'dark' ? 'light' : 'dark';
-    applyTheme(); save();
-  };
   $('#btnAttach').onclick = () => attachImage();
   $('#btnClear').onclick = () => clearConv();
   $('#btnExport').onclick = () => exportConvs();

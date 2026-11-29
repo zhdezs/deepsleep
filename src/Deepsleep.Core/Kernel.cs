@@ -173,9 +173,8 @@ public sealed partial class Kernel
         if (_config.GatewayLoggedIn)
             _ = Task.Run(async () => { await Task.Delay(4000).ConfigureAwait(false); AutoSyncOnLogin(); });
         _engine.ApplyConfig(EffectiveCfg);
-        // 亮/暗模式各自一整套固有 CSS 在 ui/theme-dark.css + theme-light.css，由前端按主题启停，不经过皮肤系统。
         try { ExtensionStore.PurgeBuiltins(_dataDir); } catch { }
-        // 内置皮肤随程序分发，复制到 data\skins。首启用 ArkUI 那套并切成亮色，它按亮色设计。
+        // 内置皮肤随程序分发，复制到 data\skins。首启用 ArkUI 那套（界面只有这一套浅色设计）。
         bool firstRun = !File.Exists(Path.Combine(_dataDir, "extensions.json"));
         try
         {
@@ -184,15 +183,7 @@ public sealed partial class Kernel
         catch { }
         if (firstRun)
         {
-            try
-            {
-                if (ExtensionStore.SetActiveSkin(_dataDir, "openharmony-arkui") &&
-                    !string.Equals(_config.Theme, "light", StringComparison.OrdinalIgnoreCase))
-                {
-                    _config.Theme = "light";
-                    _config.Save();
-                }
-            }
+            try { ExtensionStore.SetActiveSkin(_dataDir, "openharmony-arkui"); }
             catch { }
         }
 
@@ -322,7 +313,6 @@ public sealed partial class Kernel
             ["dataDir"] = _dataDir,
             ["os"] = Environment.OSVersion.VersionString,
             ["tab"] = _tab,
-            ["theme"] = _config.Theme,
             ["convs"] = ConvListJson(_tab),
             ["conv"] = ConvJson(cur),
             ["todo"] = TodoPayload(_tab == 1 ? _clusterCur.Sid : _agentCur.Sid),
@@ -421,7 +411,6 @@ public sealed partial class Kernel
             case "setFast": SetFast(GetBool(a, "on")); break;
             case "setLocal": SetLocal(GetBool(a, "on")); break;
             case "setSearch": SetSearch(GetBool(a, "on")); break;
-            case "setTheme": SetTheme(GetStr(a, "theme") ?? "light"); break;
             case "setReasoning": SetReasoningLevel(GetStr(a, "level") ?? "high"); break;
             case "setAutoCheck": SetAutoCheck(GetBool(a, "on")); break;
             case "attach": AttachFile(GetInt(a, "kind", TabKind), GetStr(a, "path") ?? ""); break;
@@ -765,7 +754,6 @@ public sealed partial class Kernel
             workerModel = HideModelTag ? "默认" : WorkerCfg.ApiModel,
         },
         ["connectors"] = ConnectorsJson(),
-        ["theme"] = _config.Theme,
         // 思考强度档位：off / low / medium / high（界面输入框的 ＋ 菜单里切换）
         ["reasoning"] = _config.ApiThinking
             ? (string.IsNullOrWhiteSpace(_config.ReasoningEffort) ? "high" : _config.ReasoningEffort)

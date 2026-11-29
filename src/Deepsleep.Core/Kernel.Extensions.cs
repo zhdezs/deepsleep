@@ -61,7 +61,6 @@ public sealed partial class Kernel
         .Select(s => (object)new
         {
             id = s.Id, name = s.Name, version = s.Version, author = s.Author,
-            description = s.Description, baseTheme = s.Base,
             defaultFor = s.DefaultFor, builtin = s.Builtin,
         }).ToList();
 
