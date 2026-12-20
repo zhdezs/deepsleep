@@ -44,8 +44,7 @@ public sealed partial class Kernel
     private List<object> HybridListJson()
     {
         var list = new List<object>();
-        // 内置「默认」永远排第一：它不是用户配的，是服务器替用户配好的
-        list.Add(HybridJson(HybridDefaults.Default(_config.GatewayToken)));
+        // 内置「默认」已下线（走官方网关要花钱），列表里只放用户自己配的那些。
         foreach (var h in _config.HybridAgents) list.Add(HybridJson(h));
         return list;
     }
@@ -61,6 +60,10 @@ public sealed partial class Kernel
             apiUrl = h.ApiUrl,
             builtIn = h.BuiltIn,
             format = h.ApiFormat,
+            extraBody = h.ExtraBody ?? "",
+            // 绑了供应商：地址和 Key 都取自那家的档案，界面上就不必再让人填
+            providerUrl = h.ProviderUrl ?? "",
+            providerLabel = ProviderLabel(h.ProviderUrl),
             // Key 一律不往界面送明文：设置页只需要知道「有没有」和尾号
             hasKey = h.ApiKey.Length > 0,
             keyTail = h.ApiKey.Length > 4 ? h.ApiKey[^4..] : (h.ApiKey.Length > 0 ? "••••" : ""),
@@ -69,7 +72,10 @@ public sealed partial class Kernel
             imageModel = mask ? "" : h.ImageModel,
             videoModel = mask ? "" : h.VideoModel,
             audioModel = mask ? "" : h.AudioModel,
+            ttsModel = mask ? "" : h.TtsModel,
             videoUnderstandModel = mask ? "" : h.VideoUnderstandModel,
+            // Router 就是主模型（chatModel），不再单列；Worker 是独立第二路，内置「默认」也不露模型名
+            workerModel = mask ? "" : h.WorkerModel,
             hidden = mask,
             slots = h.SlotCount,
             advCount = h.AdvCount,
@@ -78,6 +84,16 @@ public sealed partial class Kernel
             updated = h.Updated,
             active = string.Equals(h.Id, _config.ActiveHybrid, StringComparison.OrdinalIgnoreCase),
         };
+    }
+
+    /// <summary>供应商档案的显示名：优先标签，其次域名。</summary>
+    private string ProviderLabel(string? url)
+    {
+        url = (url ?? "").Trim();
+        if (url.Length == 0) return "";
+        if (_config.ApiProfiles.TryGetValue(url, out var p) && p != null && !string.IsNullOrWhiteSpace(p.Label))
+            return p.Label;
+        try { return new Uri(url).Host; } catch { return url; }
     }
 
     // ---- 增删改 ---------------------------------------------------------
@@ -90,7 +106,9 @@ public sealed partial class Kernel
         ["imageModel"] = SlotAdvJson(h.ImageAdv),
         ["videoModel"] = SlotAdvJson(h.VideoAdv),
         ["audioModel"] = SlotAdvJson(h.AudioAdv),
+        ["ttsModel"] = SlotAdvJson(h.TtsAdv),
         ["videoUnderstandModel"] = SlotAdvJson(h.VideoUnderstandAdv),
+        ["workerModel"] = SlotAdvJson(h.WorkerAdv),
     };
 
     private static object SlotAdvJson(HybridAgent.HybridSlotApi a)
@@ -142,15 +160,21 @@ public sealed partial class Kernel
             _config.HybridAgents.Add(target);
         }
         target.Name = input.Name.Trim();
-        target.ApiUrl = input.ApiUrl.Trim();
-        target.ApiKey = key;
+        // 绑了供应商就只记供应商地址：地址和 Key 都从档案里现取，不存第二份（免得两边不一致）
+        target.ProviderUrl = (input.ProviderUrl ?? "").Trim();
+        target.ApiUrl = target.ProviderUrl.Length > 0 ? "" : input.ApiUrl.Trim();
+        target.ApiKey = target.ProviderUrl.Length > 0 ? "" : key;
         target.ApiFormat = string.IsNullOrWhiteSpace(input.ApiFormat) ? "openai" : input.ApiFormat.Trim();
+        target.ExtraBody = (input.ExtraBody ?? "").Trim();
         target.ChatModel = input.ChatModel.Trim();
         target.VisionModel = input.VisionModel.Trim();
         target.ImageModel = input.ImageModel.Trim();
         target.VideoModel = input.VideoModel.Trim();
         target.AudioModel = input.AudioModel.Trim();
+        target.TtsModel = input.TtsModel.Trim();
         target.VideoUnderstandModel = input.VideoUnderstandModel.Trim();
+        // Worker 单独指模型（SuperAgent）；Router 就是主模型，没有独立槽位
+        target.WorkerModel = input.WorkerModel.Trim();
 
         // 槽位级「高级选项」：每个模型都能指向别家，地址 / Key 各自独立
         MergeAdv(input.ChatAdv, target.ChatAdv);
@@ -158,19 +182,23 @@ public sealed partial class Kernel
         MergeAdv(input.ImageAdv, target.ImageAdv);
         MergeAdv(input.VideoAdv, target.VideoAdv);
         MergeAdv(input.AudioAdv, target.AudioAdv);
+        MergeAdv(input.TtsAdv, target.TtsAdv);
         MergeAdv(input.VideoUnderstandAdv, target.VideoUnderstandAdv);
+        MergeAdv(input.WorkerAdv, target.WorkerAdv);
         target.Updated = DateTime.Now.ToString("o");
 
         // 进了供应商列表：以后在「供应商」下拉里能直接看到这家，切走还能切回来
-        StoreProfile(target.ChatUrl, key, target.ChatModel, target.ApiFormat, "混合 · " + target.Name);
+        // （绑了供应商的档案没有自己的地址，不进列表 —— 它本来就指向别人那一档）
+        if (target.ProviderUrl.Length == 0)
+            StoreProfile(target.ChatUrl, key, target.ChatModel, target.ApiFormat, "混合 · " + target.Name);
 
         // 刚建好就默认选中它 —— 用户点「保存」的意图就是「我要用它」
         if (isNew || string.IsNullOrWhiteSpace(_config.ActiveHybrid)) _config.ActiveHybrid = target.Id;
 
         _config.Save();
         ApplyHybrid();
-        Toast(isNew ? $"已添加混合 Agent「{target.Name}」（{target.SlotCount}/6 个槽位）。"
-                    : $"混合 Agent「{target.Name}」已更新（{target.SlotCount}/6 个槽位）。", "info");
+        Toast(isNew ? $"已添加混合 Agent「{target.Name}」（{target.SlotCount}/7 个槽位）。"
+                    : $"混合 Agent「{target.Name}」已更新（{target.SlotCount}/7 个槽位）。", "info");
         EmitHybrid();
         EmitSettings();
     }
@@ -223,10 +251,13 @@ public sealed partial class Kernel
     private void ApplyHybrid()
     {
         _engine.ApplyConfig(EffectiveCfg);
-        _agent.ApplyConfig(RouterCfg);
+        _agent.ApplyConfig(EffectiveCfg);
         _clusterAgent.ApplyConfig(EffectiveCfg);
         _agent.MultimodalMain = EffectiveCfg.MultimodalMain;
         _clusterAgent.MultimodalMain = EffectiveCfg.MultimodalMain;
+        // 语音生成（TTS）是混合 Agent 的第 7 个槽位：换了档案就得重新灌，
+        // 否则切过去之后还在用上一份档案的音色和接口。
+        SyncVoice();
     }
 
     // ---- 测通 -----------------------------------------------------------
@@ -237,6 +268,14 @@ public sealed partial class Kernel
         if (id.Length == 0) id = _config.ActiveHybrid;
         var h = _config.HybridById(id);
         if (h == null) { Toast("先选一个混合 Agent 再测。", "warn"); return; }
+        // 绑了供应商 → 换成那家的地址和 Key 再测，不然测的是「空地址」
+        h = _config.ResolveHybrid(h);
+        if (h == null) { Toast("找不到这个混合 Agent（可能刚被删掉），刷新一下再试。", "warn"); return; }
+        if (h.ProviderUrl.Length > 0 && h.ApiKey.Length == 0)
+        {
+            Toast("这个档案绑定的供应商还没有 Key —— 去「模型」页把它填好再测。", "warn");
+            return;
+        }
         bool deep = GetBool(a, "deep");
         // 内置「默认」不露模型名：测试结果里只写「默认」
         bool mask = h.BuiltIn || HybridDefaults.IsDefaultId(h.Id);
@@ -253,6 +292,12 @@ public sealed partial class Kernel
         {
             var v = await PingChatAsync(h.UrlOf(h.VisionAdv, HybridAgent.TailChatOf), h.KeyOf(h.VisionAdv), h.VisionModel).ConfigureAwait(false);
             items.Add(new { slot = "图片识别", model = Show(h.VisionModel), ok = v.ok, ms = v.ms, note = v.note });
+        }
+        // Router 就是主模型，上面「主模型」那条已经测过；这里只测独立第二路 Worker
+        if (!string.IsNullOrWhiteSpace(h.WorkerModel))
+        {
+            var wk = await PingChatAsync(h.UrlOf(h.WorkerAdv, HybridAgent.TailChatOf), h.KeyOf(h.WorkerAdv), h.WorkerModel).ConfigureAwait(false);
+            items.Add(new { slot = "Worker", model = Show(h.WorkerModel), ok = wk.ok, ms = wk.ms, note = wk.note });
         }
         if (!string.IsNullOrWhiteSpace(h.AudioModel))
         {

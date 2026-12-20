@@ -1,10 +1,40 @@
-﻿# deepsleep
+# deepsleep
 
-Windows 桌面 AI 助手。数据放在本机，模型接口由你自己填，支持对话、工具调用、技能、长期记忆、多智能体协作和自动更新。安装包自带 .NET 运行时，不需要管理员权限。
+**装完不用填 API Key，双击就能聊的 Windows AI 助手；也能用手机远程操作这台电脑上的 AI。**
 
-当前版本 3.2.4。
+Windows / macOS / Linux 都有安装包，安卓有客户端。数据全在本机 `data/` 下，装完自带 .NET 运行时，不需要管理员权限。
 
-## 主要能力
+<img src="web/assets/site-light.png" width="820" alt="deepsleep 主界面：左侧会话列表，中间对话，底部工具与模型状态栏">
+
+当前版本 **5.0.0 alpha**（预览版本，不保证稳定性）。
+
+## 它跟一般 AI 聊天客户端不一样的三点
+
+**1. 装完直接能用，不用注册、不用申请 Key。**
+内置智谱的免费模型额度（聊天 GLM-4.7-Flash、看图 GLM-4.6V-Flash、画图 CogView-3-Flash），首次启动就开着，打开对话框就能说话。想换更强的模型（DeepSeek / Claude / Gemini / 硅基流动 / 本地 Ollama），填自己的 Key 就自动切过去，不用改别的设置。
+
+**2. AI 在这台电脑上干活，你人在外面也能指挥它。**
+工具栏点「超级连接」拿到 6 位配对码，手机或另一台电脑打开网页输进去就连上了，延迟取决于你在不在同一个局域网。连上以后既能接着聊，也能在浏览器里看远程桌面、用触屏当鼠标键盘使。
+
+**3. 它有 21 个工具，还能自己给自己加本事。**
+跑命令、读写文件、搜网页、抓页面、画图、生成视频、开 Blender、连 GitHub、记长期记忆，都直接调。不够用就让它「制作扩展」现场写一个装进去，下次当普通工具用。任务太长会自动拆成几路并行做，断了重启能接着跑。
+
+## 30 秒试一下
+
+1. 下载安装包，双击安装（默认装到 `%LOCALAPPDATA%\Programs\deepsleep`，不弹 UAC）
+2. 打开就开始聊 —— 这一步不需要任何配置
+3. 想用自己的模型再进「设置 → 模型接口」填，其余照旧
+
+[Windows 安装包](https://github.com/zhdezs/deepsleep/releases/latest/download/deepsleep-Setup.exe) ·
+[macOS .dmg](https://github.com/zhdezs/deepsleep/releases/latest) ·
+[Linux](https://github.com/zhdezs/deepsleep/releases/latest) ·
+[全部发行版](https://github.com/zhdezs/deepsleep/releases) ·
+[网页版（免安装试用）](https://deepsleep.liziserver.site/app/) ·
+[官网](https://deepsleep.liziserver.site/)
+
+---
+
+## 具体能力
 
 **超级连接**
 
@@ -66,7 +96,7 @@ Windows 桌面 AI 助手。数据放在本机，模型接口由你自己填，�
 deepsleep-Setup.exe --silent --dir "D:\Apps\deepsleep" --no-desktop --no-launch
 ```
 
-程序不带任何预置 API Key。打开设置，填协议、地址、模型名和 Key 就能用。不想用在线接口，点「一键安装 Ollama + 大模型」换成离线模型。
+程序默认使用内置的免费模型，不需要填任何 Key，装完打开就能聊。想换成自己的接口：进「设置 → 模型接口」，填协议、地址、模型名和 Key；只要填了自己的 Key，内置免费模型会自动停用，不会两边混着用。不想用在线接口，点「一键安装 Ollama + 大模型」换成完全离线的本地模型。
 
 数据都在安装目录的 `data/` 下：`config.json`（配置和 Key）、`conversations.json`（对话）、`memory.json`（记忆）、`runtime_state.json`（断点）、`cluster.json`、`skills/`、`images/`、`connectors.json`。升级安装不会覆盖这些文件。换电脑时把整个 `data/` 拷过去就行。
 

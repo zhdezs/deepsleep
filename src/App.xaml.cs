@@ -113,6 +113,15 @@ public partial class App : Application
             return;
         }
 
+        // 已有实例在跑（托盘里挂着，窗口是藏起来的）：把那个窗口叫出来，自己退出。
+        // 不这么做的话，用户从桌面图标再点一次就会开出第二个程序、两个托盘图标、两份内核服务。
+        if (anotherRunning && !installOnly && WakeExistingInstance())
+        {
+            AppLog("已有实例在运行 → 唤起它的窗口，本进程退出");
+            Environment.Exit(0);
+            return;
+        }
+
         // 顺手登记文件关联（HKCU，当前用户，不需要管理员）。装过一次以后再双击就能直接进这里。
         try { ExtensionStore.RegisterAssociations(Environment.ProcessPath ?? ""); } catch { }
         // 开始菜单快捷方式指向了不存在的路径（安装目录被搬走 / 被测试构建改指）时顺手改回来
@@ -121,6 +130,7 @@ public partial class App : Application
         {
             _window = new MainWindow();
             _window.Activate();
+            WatchWakeSignal(_window);
             if (_extInstall is { } r) _ = ShowExtResultAsync(r.ok, r.msg);
         }
         catch (Exception ex)
@@ -128,6 +138,55 @@ public partial class App : Application
             LogCrash("OnLaunched", ex);
             throw;
         }
+    }
+
+    // 「已经开着 → 把窗口叫出来」的唤醒通道。
+    // 缩到托盘时窗口是藏起来的，用户从桌面图标再点一次只能用命名事件把人叫醒：
+    // 老实例等这个事件，新实例 Set 一下就自己退出。
+    private const string WakeEventName = @"Local\deepsleep.show";
+    private static EventWaitHandle? _showEvent;
+
+    /// <summary>新实例（自己）：通知已有实例把窗口显示出来。成功返回 true。</summary>
+    private static bool WakeExistingInstance()
+    {
+        try
+        {
+            using var ev = EventWaitHandle.OpenExisting(WakeEventName);
+            ev.Set();
+            return true;
+        }
+        catch { return false; }   // 老版本没有这个通道 → 退回原行为，照常开新窗口
+    }
+
+    /// <summary>老实例：起一条后台线程等唤醒信号，收到就把窗口显示出来。</summary>
+    private static void WatchWakeSignal(Window window)
+    {
+        try
+        {
+            _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+            var th = new Thread(() =>
+            {
+                while (true)
+                {
+                    try
+                    {
+                        if (!_showEvent.WaitOne()) break;
+                    }
+                    catch { break; }
+                    try
+                    {
+                        window.DispatcherQueue.TryEnqueue(() =>
+                        {
+                            try { window.AppWindow.Show(); window.Activate(); } catch { }
+                        });
+                    }
+                    catch { }
+                }
+            })
+            { IsBackground = true, Name = "deepsleep-wake" };
+            th.Start();
+        }
+        catch { }
     }
 
     /// <summary>双击装完扩展后的提示（等界面加载完再弹，否则 XamlRoot 还是空的）。</summary>

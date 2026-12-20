@@ -14,6 +14,10 @@ public sealed class AppConfig
     public string ApiKey { get; set; } = "";
     /// <summary>API 协议格式：openai / anthropic / gemini。</summary>
     public string ApiFormat { get; set; } = "openai";
+
+    /// <summary>自定义请求体（JSON 对象）：合并进每次 chat 请求，同名覆盖、嵌套对象递归合并。
+    /// 用来加官方没做的参数（top_k、safetySettings、metadata…），或临时压掉某个默认值。</summary>
+    public string ExtraBody { get; set; } = "";
     public string ApiUrl { get; set; } = "https://open.bigmodel.cn/api/paas/v4/chat/completions";
     public string ApiModel { get; set; } = "glm-4-flash-250414";
     public bool ApiThinking { get; set; } = false;
@@ -64,12 +68,13 @@ public sealed class AppConfig
     /// <summary>上下文窗口上限（token）。0 = 跟随模型（从模型名里的 32k/128k 等推断）。</summary>
     public int CtxWindowOverride { get; set; } = 0;
 
-    /// <summary>Router 常驻层用的模型。默认跟主模型（ = true）； 勾掉之后可以单独给 Router 指一家：路由/调度用便宜的、Worker 用能打的，是很自然的搭配。</summary>
-    public ModelBinding Router { get; set; } = new();
+    // Router 没有独立模型：主对话本身就在充当 Router（收消息、判定、派活），
+    // 所以它用的就是主模型。以前这里有个 Router 绑定，结果是「主模型」被 Router 槽架空，
+    // 界面上显示的模型和真正在跑的模型可以不是同一个 —— 已删除，旧配置里的 router 段读到时直接忽略。
     /// <summary>Worker（拆分出来的子智能体）用的模型。默认跟主模型。</summary>
     public ModelBinding Worker { get; set; } = new();
 
-    /// <summary>一套「接口地址 + Key + 模型名 + 协议」的绑定，可单独给 Router / Worker 用。</summary>
+    /// <summary>一套「接口地址 + Key + 模型名 + 协议」的绑定，可单独给 Worker 用。</summary>
     public sealed class ModelBinding
     {
         /// <summary>true = 跟随主模型（用 ApiUrl/ApiKey/ApiModel/ApiFormat）。</summary>
@@ -94,6 +99,9 @@ public sealed class AppConfig
     /// <summary>Blender 可执行文件路径（连接器连接时写回；留空则自动探测）。</summary>
     public string BlenderPath { get; set; } = "";
 
+    /// <summary>运行时包目录（安装包之外单独下的 ffmpeg / Blender）。留空 = 用 &lt;data&gt;/runtime。</summary>
+    public string RuntimeDir { get; set; } = "";
+
 /// <summary>GitHub 设备码登录用的 client_id，留空用内置 App。</summary>
     public string GitHubClientId { get; set; } = "";
 
@@ -113,8 +121,17 @@ public sealed class AppConfig
     /// <summary>按供应商保存的 API 配置档案：key = 该供应商的「API 地址」。 用来解决「换了供应商就得把地址/模型/Key 全部重填一遍，想换回去又忘了上次填的啥」。</summary>
     public Dictionary<string, ApiProfile> ApiProfiles { get; set; } = new();
 
+    /// <summary>本机 AI 程序列表：把豆包 CLI / Claude Code / 自写脚本接进来当"背后的对话者"。</summary>
+    public List<LocalAgentCfg> LocalAgents { get; set; } = new();
+
+    /// <summary>
+    /// 豆包网关：把本机豆包 CLI 包装成 OpenAI 兼容的本地 HTTP 端点，
+    /// 让 DeepSleep（及任何支持自定义 API 地址的工具）直接借豆包登录态对话。
+    /// </summary>
+    public DoubaoGatewayCfg DoubaoGateway { get; set; } = new();
+
     // ---- 混合 Agent ------------------------------------------------------
-    // 一套档案配齐对话 / 看图 / 画图 / 生视频 / 听音频 / 看视频六个模型，共用一个会话历史。
+    // 一套档案配齐对话 / 看图 / 画图 / 生视频 / 听音频 / 看视频 / 语音生成七个模型，共用一个会话历史。
     // 注意：内置的「默认」Agent 不在这个列表里（它是虚拟的，随网关令牌生成），
     // 列表里只存用户自己配的那些，避免升级时把内置那条写进配置文件。
     public List<HybridAgent> HybridAgents { get; set; } = new();
@@ -127,6 +144,16 @@ public sealed class AppConfig
 
     /// <summary>官方网关绑定的账号标识（微信 openid / 设备号），只用于界面显示。</summary>
     public string GatewayAccount { get; set; } = "";
+
+    // ---- DeepSeek 官方账号（不是 DeepSleep 网关，是 platform.deepseek.com 那个账号）----
+    // 登录一次就拿账号额度，不必填 API Key：推理请求带 x-dsh-auth-token 打到
+    // api.deepseek.com/anthropic。token 属于密钥，由 IsSecretName 统一 DPAPI 加密。
+    public string DsAccountToken { get; set; } = "";
+    public string DsAccountName { get; set; } = "";
+    public string DsAccountId { get; set; } = "";
+    public string DsAccountAvatar { get; set; } = "";
+    public string DsAccountBalance { get; set; } = "";
+    public string DsAccountBonus { get; set; } = "";
 
     /// <summary>最后一次成功同步设置的时间（ISO 8601，云端给的时间戳），仅用于界面显示「上次同步」。</summary>
     public string SyncAt { get; set; } = "";
@@ -147,6 +174,31 @@ public sealed class AppConfig
     public string AudioApiUrl { get; set; } = "";
     public string AudioApiKey { get; set; } = "";
     public string AudioModel { get; set; } = "";
+
+    // ---- 语音（TTS 输出 / ASR 输入）--------------------------------------
+    /// <summary>语音识别接口（DeepSeek：https://api.deepseek.com/v1/tools/asr；OpenAI 兼容：/audio/transcriptions）。</summary>
+    public string AsrApiUrl { get; set; } = "";
+    public string AsrApiKey { get; set; } = "";
+    public string AsrModel { get; set; } = "";
+
+    /// <summary>语音合成接口（DeepSeek：/v1/tools/tts 返回裸 PCM；别家：/audio/speech）。</summary>
+    public string TtsApiUrl { get; set; } = "";
+    public string TtsApiKey { get; set; } = "";
+    /// <summary>音色/模型：DeepSeek 是 stella（女声）/ tide（男声）。留空 = 不会合成语音。</summary>
+    public string TtsModel { get; set; } = "";
+    /// <summary>静音：完全不合成（连流式边念也停），顶栏喇叭一键切换。</summary>
+    public bool VoiceMuted { get; set; } = false;
+    /// <summary>流式朗读：正文一边流出来一边送去合成（关掉就只在整轮结束后整段合成）。</summary>
+    public bool VoiceAuto { get; set; } = true;
+    /// <summary>
+    /// 「打电话」模式：麦克风输入 → 识别 → 回答 → 朗读，循环。
+    ///
+    /// 这是**会话态**，不落盘：以前它会跟着配置存下来，于是「通话中关掉程序」之后再启动，
+    /// 用户明明关了流式朗读，引擎却因为残留的 VoiceCall=true 偷偷开始合成 —— 花钱且莫名。
+    /// 通话只能由界面当次开启，重启即视为挂断。
+    /// </summary>
+    [JsonIgnore]
+    public bool VoiceCall { get; set; } = false;
     /// <summary>视频识别（video_url；不支持时降级成抽帧 + 看图模型）。</summary>
     public string VideoUnderstandApiUrl { get; set; } = "";
     public string VideoUnderstandApiKey { get; set; } = "";
@@ -195,23 +247,31 @@ public sealed class AppConfig
         string n = name.ToLowerInvariant();
         return n.EndsWith("apikey", StringComparison.Ordinal)
                || n == "gatewaytoken"
+               || n == "dsaccounttoken"
                || n == "key";
     }
 
     /// <summary>拿一份「接口指向某绑定」的配置副本：Router / Worker 各自指定模型时用。</summary>
-    public AppConfig WithBinding(ModelBinding? b)
+    /// <summary>
+    /// 把一份「角色绑定」（Worker）叠到基准配置上。
+    /// <paramref name="inherit"/> 是基准：混合 Agent 生效时传混合 Agent 的配置，
+    /// 这样「只填了模型名」的角色会继承混合 Agent 的地址与 Key，而不是掉回旧的主接口。
+    /// 没配（UseMain 或模型为空）就直接返回基准，调用方不用自己判空。
+    /// </summary>
+    public AppConfig WithBinding(ModelBinding? b, AppConfig? inherit = null)
     {
-        if (b == null || !b.Configured) return this;
-        var c = (AppConfig)MemberwiseClone();
+        var baseCfg = inherit ?? this;
+        if (b == null || !b.Configured) return baseCfg;
+        var c = (AppConfig)baseCfg.MemberwiseClone();
         c.ApiModel = b.ApiModel.Trim();
-        // 自带了地址才用它的协议；沿用主接口时协议也跟着主接口走，免得「换了协议却说用主地址」
+        // 自带了地址才用它的协议；沿用基准接口时协议也跟着基准走，免得「换了协议却说用主地址」
         if (b.HasOwnEndpoint)
         {
             c.ApiUrl = b.ApiUrl.Trim();
             if (!string.IsNullOrWhiteSpace(b.ApiFormat)) c.ApiFormat = b.ApiFormat.Trim();
         }
-        // Key 留空就沿用主 Key：同一个网关换了模型名，没必要再抄一遍 Key
-        c.ApiKey = string.IsNullOrWhiteSpace(b.ApiKey) ? ApiKey : b.ApiKey.Trim();
+        // Key 留空就沿用基准的 Key：同一个网关换了模型名，没必要再抄一遍 Key
+        c.ApiKey = string.IsNullOrWhiteSpace(b.ApiKey) ? baseCfg.ApiKey : b.ApiKey.Trim();
         return c;
     }
 
@@ -224,6 +284,8 @@ public sealed class AppConfig
     /// </summary>
     public AppConfig WithHybrid(HybridAgent? h)
     {
+        // 绑了供应商的档案：地址 / Key / 协议换成那家供应商档案里的实际值
+        h = ResolveHybrid(h);
         if (h == null || !h.Configured) return this;
         var c = (AppConfig)MemberwiseClone();
         string key = (h.ApiKey ?? "").Trim();
@@ -238,6 +300,8 @@ public sealed class AppConfig
         c.ApiModel = h.ChatModel.Trim();
         if (!string.IsNullOrWhiteSpace(h.ChatAdv?.Format)) c.ApiFormat = h.ChatAdv.Format.Trim();
         else if (!string.IsNullOrWhiteSpace(h.ApiFormat)) c.ApiFormat = h.ApiFormat.Trim();
+        // 档案自己写了请求体就用它的，留空沿用全局的那份
+        if (!string.IsNullOrWhiteSpace(h.ExtraBody)) c.ExtraBody = h.ExtraBody;
 
         // 主模型能吃图就直接内联图片：少一次转发，也少一次「图片描述失真」
         c.MultimodalMain = true;
@@ -262,6 +326,12 @@ public sealed class AppConfig
         c.AudioApiKey = h.KeyOf(h.AudioAdv);
         c.AudioModel = h.AudioModel.Trim();
 
+        // 语音输出：地址按 Agent 的根地址推（DeepSeek 认 /tools/tts，别家认 /audio/speech），
+        // 槽位高级选项里填了独立地址就直接用它 —— 常见搭配是「对话走网关、配音走自家 TTS」。
+        c.TtsApiUrl = h.TtsUrlOf();
+        c.TtsApiKey = h.KeyOf(h.TtsAdv);
+        c.TtsModel = h.TtsModel.Trim();
+
         c.VideoUnderstandApiUrl = h.UrlOf(h.VideoUnderstandAdv, HybridAgent.TailChatOf);
         c.VideoUnderstandApiKey = h.KeyOf(h.VideoUnderstandAdv);
         c.VideoUnderstandModel = h.VideoUnderstandModel.Trim();
@@ -273,11 +343,27 @@ public sealed class AppConfig
         return c;
     }
 
-    /// <summary>按 id 找混合 Agent：先查内置「默认」，再查用户列表。</summary>
+    /// <summary>
+    /// 绑了供应商（3.1.0 的供应商档案）的混合 Agent：把地址 / Key / 协议换成那家档案里的实际值。
+    /// 每次生效时现取，所以供应商换了 Key、改了模型，混合 Agent 下次请求就跟上，不用重新保存。
+    /// </summary>
+    public HybridAgent? ResolveHybrid(HybridAgent? h)
+    {
+        if (h == null || string.IsNullOrWhiteSpace(h.ProviderUrl)) return h;
+        string url = h.ProviderUrl.Trim();
+        if (!ApiProfiles.TryGetValue(url, out var p) || p == null) return h;
+        return h.WithProvider(url, p.ApiKey, p.ApiFormat);
+    }
+
+    /// <summary>
+    /// 按 id 找混合 Agent（只查用户自己配的那些）。
+    /// 内置「默认」已下线：它花的是官方网关的钱，不该再被自动选中或当成兜底。
+    /// 老配置里残留的 <c>deepseek-default</c> 一律当作「没有选中」处理，由调用方清掉。
+    /// </summary>
     public HybridAgent? HybridById(string? id)
     {
         if (string.IsNullOrWhiteSpace(id)) return null;
-        if (HybridDefaults.IsDefaultId(id)) return HybridDefaults.Default(GatewayToken);
+        if (HybridDefaults.IsDefaultId(id)) return null;
         return HybridAgents.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -314,6 +400,7 @@ public sealed class AppConfig
                 string? v;
                 if ((v = GetStr(root, "apiKey", "ApiKey", "deepseek_api_key")) != null) cfg.ApiKey = v;
                 if ((v = GetStr(root, "apiFormat", "ApiFormat")) != null) cfg.ApiFormat = v;
+                if ((v = GetStr(root, "extraBody", "ExtraBody")) != null) cfg.ExtraBody = v;
                 if ((v = GetStr(root, "apiUrl", "ApiUrl")) != null) cfg.ApiUrl = v;
                 if ((v = GetStr(root, "apiModel", "ApiModel")) != null) cfg.ApiModel = v;
                 if ((root.TryGetProperty("apiThinking", out var at) || root.TryGetProperty("ApiThinking", out at)))
@@ -355,6 +442,19 @@ public sealed class AppConfig
                 if (root.TryGetProperty("webSearch", out var ws) || root.TryGetProperty("WebSearch", out ws))
                     if (ws.ValueKind == JsonValueKind.True || ws.ValueKind == JsonValueKind.False)
                         cfg.WebSearch = ws.GetBoolean();
+                // webCompat 以前只有写、没有读：WebView2 渲染进程崩过一次后虽然记下了「下次用兼容参数」，
+                // 但重启时这个字段又被默认值 false 盖掉，于是每次启动都再崩一次、兜底永远不生效。
+                if (root.TryGetProperty("webCompat", out var wc) || root.TryGetProperty("WebCompat", out wc))
+                    if (wc.ValueKind == JsonValueKind.True || wc.ValueKind == JsonValueKind.False)
+                        cfg.WebCompat = wc.GetBoolean();
+                // DeepSeek 官方账号：token 由 UnsealDocument 统一解成明文，这里必须读回来，
+                // 否则「登录成功 → 重启 → 又变成未登录」，余额和账号额度全用不了。
+                if ((v = GetStr(root, "dsAccountToken", "DsAccountToken")) != null) cfg.DsAccountToken = v.Trim();
+                if ((v = GetStr(root, "dsAccountName", "DsAccountName")) != null) cfg.DsAccountName = v.Trim();
+                if ((v = GetStr(root, "dsAccountId", "DsAccountId")) != null) cfg.DsAccountId = v.Trim();
+                if ((v = GetStr(root, "dsAccountAvatar", "DsAccountAvatar")) != null) cfg.DsAccountAvatar = v.Trim();
+                if ((v = GetStr(root, "dsAccountBalance", "DsAccountBalance")) != null) cfg.DsAccountBalance = v.Trim();
+                if ((v = GetStr(root, "dsAccountBonus", "DsAccountBonus")) != null) cfg.DsAccountBonus = v.Trim();
                 if ((v = GetStr(root, "updateSource", "UpdateSource")) != null)
                     cfg.UpdateSource = v.Trim().ToLowerInvariant() == "github" ? "github" : "gitee";
                 // 兼容旧版本配置里的布尔开关：giteeMirror=true 就是 Gitee 线路，false 是 GitHub 线路
@@ -364,6 +464,7 @@ public sealed class AppConfig
                 if (root.TryGetProperty("petX", out var px) || root.TryGetProperty("PetX", out px))
                     if (px.ValueKind == JsonValueKind.Number && px.TryGetInt32(out int pxv)) cfg.PetX = pxv;
                 if ((v = GetStr(root, "blenderPath", "BlenderPath")) != null) cfg.BlenderPath = v;
+                if ((v = GetStr(root, "runtimeDir", "RuntimeDir")) != null) cfg.RuntimeDir = v;
                 if ((v = GetStr(root, "githubClientId", "GitHubClientId")) != null) cfg.GitHubClientId = v;
                 if (root.TryGetProperty("routerAuto", out var ra) || root.TryGetProperty("RouterAuto", out ra))
                     if (ra.ValueKind == JsonValueKind.True || ra.ValueKind == JsonValueKind.False) cfg.RouterAuto = ra.GetBoolean();
@@ -375,9 +476,8 @@ public sealed class AppConfig
                     if (cwo.ValueKind == JsonValueKind.Number && cwo.TryGetInt32(out int cwv)) cfg.CtxWindowOverride = cwv;
                 if (root.TryGetProperty("petY", out var py) || root.TryGetProperty("PetY", out py))
                     if (py.ValueKind == JsonValueKind.Number && py.TryGetInt32(out int pyv)) cfg.PetY = pyv;
-                // Router / Worker 的独立模型绑定（嵌套对象；旧配置没有这段就保持「跟随主模型」）
-                if (root.TryGetProperty("router", out var rt) || root.TryGetProperty("Router", out rt))
-                    cfg.Router = ReadBinding(rt) ?? cfg.Router;
+                // Router 没有独立绑定（主对话就是 Router）；老配置里的 "router" 段直接忽略。
+                // Worker 的独立模型绑定（嵌套对象；旧配置没有这段就保持「跟随主模型」）
                 if (root.TryGetProperty("worker", out var wk) || root.TryGetProperty("Worker", out wk))
                     cfg.Worker = ReadBinding(wk) ?? cfg.Worker;
                 // 供应商档案：以前只写不读 —— 存了一堆供应商，重启全没了。
@@ -397,6 +497,33 @@ public sealed class AppConfig
                                 Label = GetStr(one, "label", "Label") ?? "",
                                 Updated = GetStr(one, "updated", "Updated") ?? "",
                             };
+                        }
+                    }
+                }
+                // 本机 AI 程序列表（豆包 CLI 等）：给模型当"背后的对话者"用
+                if (root.TryGetProperty("localAgents", out var las) || root.TryGetProperty("LocalAgents", out las))
+                {
+                    if (las.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var one in las.EnumerateArray())
+                        {
+                            if (one.ValueKind != JsonValueKind.Object) continue;
+                            var c = new LocalAgentCfg
+                            {
+                                Id = GetStr(one, "id", "Id") ?? "",
+                                Name = GetStr(one, "name", "Name") ?? "",
+                                Command = GetStr(one, "command", "Command") ?? "",
+                                Args = GetStr(one, "args", "Args") ?? "{prompt}",
+                                WorkDir = GetStr(one, "workDir", "WorkDir") ?? "",
+                                Hint = GetStr(one, "hint", "Hint") ?? "",
+                            };
+                            if (one.TryGetProperty("timeoutSec", out var ts) || one.TryGetProperty("TimeoutSec", out ts))
+                                if (ts.ValueKind == JsonValueKind.Number && ts.TryGetInt32(out int tsv)) c.TimeoutSec = tsv;
+                            if (one.TryGetProperty("useShell", out var ush) || one.TryGetProperty("UseShell", out ush))
+                                c.UseShell = ush.ValueKind == JsonValueKind.True;
+                            if (one.TryGetProperty("enabled", out var ena) || one.TryGetProperty("Enabled", out ena))
+                                c.Enabled = ena.ValueKind != JsonValueKind.False;
+                            if (c.Command.Trim().Length > 0) cfg.LocalAgents.Add(c);
                         }
                     }
                 }
@@ -423,6 +550,20 @@ public sealed class AppConfig
                 if ((v = GetStr(root, "audioApiUrl", "AudioApiUrl")) != null) cfg.AudioApiUrl = v;
                 if ((v = GetStr(root, "audioApiKey", "AudioApiKey")) != null) cfg.AudioApiKey = v;
                 if ((v = GetStr(root, "audioModel", "AudioModel")) != null) cfg.AudioModel = v;
+                if ((v = GetStr(root, "asrApiUrl", "AsrApiUrl")) != null) cfg.AsrApiUrl = v;
+                if ((v = GetStr(root, "asrApiKey", "AsrApiKey")) != null) cfg.AsrApiKey = v;
+                if ((v = GetStr(root, "asrModel", "AsrModel")) != null) cfg.AsrModel = v;
+                if ((v = GetStr(root, "ttsApiUrl", "TtsApiUrl")) != null) cfg.TtsApiUrl = v;
+                if ((v = GetStr(root, "ttsApiKey", "TtsApiKey")) != null) cfg.TtsApiKey = v;
+                if ((v = GetStr(root, "ttsModel", "TtsModel")) != null) cfg.TtsModel = v;
+                if ((root.TryGetProperty("voiceMuted", out var vm) || root.TryGetProperty("VoiceMuted", out vm)))
+                    if (vm.ValueKind == System.Text.Json.JsonValueKind.True || vm.ValueKind == System.Text.Json.JsonValueKind.False)
+                        cfg.VoiceMuted = vm.GetBoolean();
+                if ((root.TryGetProperty("voiceAuto", out var va) || root.TryGetProperty("VoiceAuto", out va)))
+                    if (va.ValueKind == System.Text.Json.JsonValueKind.True || va.ValueKind == System.Text.Json.JsonValueKind.False)
+                        cfg.VoiceAuto = va.GetBoolean();
+                // voiceCall 是通话中的临时状态，故意不读回来（见 VoiceCall 的说明）：
+                // 旧配置里可能留着 true，读进来就会变成「一启动就自己念」。
                 if ((v = GetStr(root, "videoUnderstandApiUrl", "VideoUnderstandApiUrl")) != null) cfg.VideoUnderstandApiUrl = v;
                 if ((v = GetStr(root, "videoUnderstandApiKey", "VideoUnderstandApiKey")) != null) cfg.VideoUnderstandApiKey = v;
                 if ((v = GetStr(root, "videoUnderstandModel", "VideoUnderstandModel")) != null) cfg.VideoUnderstandModel = v;
@@ -460,18 +601,24 @@ public sealed class AppConfig
             ApiUrl = GetStr(el, "apiUrl", "ApiUrl") ?? "",
             ApiKey = GetStr(el, "apiKey", "ApiKey") ?? "",
             ApiFormat = GetStr(el, "apiFormat", "ApiFormat") ?? "openai",
+            ExtraBody = GetStr(el, "extraBody", "ExtraBody") ?? "",
+            ProviderUrl = GetStr(el, "providerUrl", "ProviderUrl") ?? "",
             ChatModel = GetStr(el, "chatModel", "ChatModel") ?? "",
             VisionModel = GetStr(el, "visionModel", "VisionModel") ?? "",
             ImageModel = GetStr(el, "imageModel", "ImageModel") ?? "",
             VideoModel = GetStr(el, "videoModel", "VideoModel") ?? "",
             AudioModel = GetStr(el, "audioModel", "AudioModel") ?? "",
+            TtsModel = GetStr(el, "ttsModel", "TtsModel") ?? "",
             VideoUnderstandModel = GetStr(el, "videoUnderstandModel", "VideoUnderstandModel") ?? "",
+            WorkerModel = GetStr(el, "workerModel", "WorkerModel") ?? "",
             ChatAdv = ReadSlotApiAny(el, "chatModel", "ChatAdv"),
             VisionAdv = ReadSlotApiAny(el, "visionModel", "VisionAdv"),
             ImageAdv = ReadSlotApiAny(el, "imageModel", "ImageAdv"),
             VideoAdv = ReadSlotApiAny(el, "videoModel", "VideoAdv"),
             AudioAdv = ReadSlotApiAny(el, "audioModel", "AudioAdv"),
+            TtsAdv = ReadSlotApiAny(el, "ttsModel", "TtsAdv"),
             VideoUnderstandAdv = ReadSlotApiAny(el, "videoUnderstandModel", "VideoUnderstandAdv"),
+            WorkerAdv = ReadSlotApiAny(el, "workerModel", "WorkerAdv"),
             BuiltIn = (el.TryGetProperty("builtIn", out var bi) || el.TryGetProperty("BuiltIn", out bi)) &&
                       bi.ValueKind == JsonValueKind.True,
             Updated = GetStr(el, "updated", "Updated") ?? "",
@@ -583,7 +730,28 @@ public sealed class AppConfig
             string json = JsonSerializer.Serialize(this, JsonOpts);
             // 落盘前把所有密钥换成密文：磁盘上不留明文，也不能靠「复制 config.json」搬走 Key
             json = SealDocument(json);
-            File.WriteAllText(_path, json);
+
+            // 原子落盘：先写同目录的临时文件，再整体替换。
+            // 以前是 File.WriteAllText 直接覆盖 —— 写到一半断电 / 被杀进程，config.json 就是半截 JSON，
+            // 下次启动解析失败走 catch 用默认值，用户的 Key、混合 Agent、语音设置会一次性全丢。
+            string tmp = _path + ".tmp";
+            File.WriteAllText(tmp, json);
+            if (File.Exists(_path))
+            {
+                // 顺手留一份上一版：新文件万一本身有问题，还能手动回滚（升级流程也用这个文件名）
+                try { File.Copy(_path, _path + ".bak", true); } catch { }
+                try { File.Replace(tmp, _path, null, true); }
+                catch
+                {
+                    // 目标被占用等情况下 Replace 会失败：退回覆盖写，至少别把临时文件留在那儿
+                    File.Copy(tmp, _path, true);
+                    try { File.Delete(tmp); } catch { }
+                }
+            }
+            else
+            {
+                File.Move(tmp, _path);
+            }
         }
         catch
         {
@@ -737,10 +905,11 @@ public sealed class AppConfig
         dst.VisionApiKey = VisionApiKey;
         dst.VideoApiKey = VideoApiKey;
         dst.AudioApiKey = AudioApiKey;
+        dst.AsrApiKey = AsrApiKey;
+        dst.TtsApiKey = TtsApiKey;
         dst.VideoUnderstandApiKey = VideoUnderstandApiKey;
         dst.CounterApiKey = CounterApiKey;
 
-        if (Router?.ApiKey.Length > 0) dst.Router.ApiKey = Router.ApiKey;
         if (Worker?.ApiKey.Length > 0) dst.Worker.ApiKey = Worker.ApiKey;
 
         foreach (var kv in ApiProfiles)
@@ -761,6 +930,7 @@ public sealed class AppConfig
             CopySlotKey(h.ImageAdv, t.ImageAdv);
             CopySlotKey(h.VideoAdv, t.VideoAdv);
             CopySlotKey(h.AudioAdv, t.AudioAdv);
+            CopySlotKey(h.TtsAdv, t.TtsAdv);
             CopySlotKey(h.VideoUnderstandAdv, t.VideoUnderstandAdv);
         }
     }

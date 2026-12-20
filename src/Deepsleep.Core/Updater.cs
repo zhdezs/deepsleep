@@ -44,6 +44,12 @@ public static class Updater
 {
 public static string CurrentVersion { get; } = ReadCurrentVersion();
 
+/// <summary>预览版提示语：非空时界面顶部常驻显示。正式版留空即可。</summary>
+public const string PreviewNotice = "预览版本，不保证稳定性";
+
+/// <summary>官网下载目录：清单里的 android 段只写文件名时，拼这个前缀取完整包。</summary>
+private const string OfficialDownloadBase = "https://deepsleep.liziserver.site/dl/";
+
 /// <summary>当前内部构建号（版本号第 4 段，见 src\Directory.Build.props 里的 &lt;FileVersion&gt;）。</summary>
 public static int CurrentBuild { get; } = ReadCurrentBuild();
 
@@ -320,14 +326,14 @@ public static async Task<UpdateInfo?> CheckAsync(string manifestUrl, bool giteeF
         bool ghNewer = IsUpgrade(gh);
         bool gtNewer = IsUpgrade(gt);
 
-        if (ghNewer)
+        if (ghNewer && gh != null)
         {
             // 同一个版本 → 只有 Gitee 线路才借 Gitee 的地址下载（整包或分片），SHA256 仍用 GitHub 官方 digest。
             if (giteeFirst)
             {
                 // 版本号相同还不够，构建号也得对得上 —— 否则会把 Gitee 上「同版本号的旧构建」
                 // 当成 GitHub 新构建的下载地址，装完还是老包（表现为「更新了但没变化」）。
-                bool sameVersion = gt != null && SameVersion(gt.Version, gh!.Version) &&
+                bool sameVersion = gt != null && SameVersion(gt.Version, gh.Version) &&
                                    (gt.Build == 0 || gh.Build == 0 || gt.Build == gh.Build);
                 bool sizeOk = gt != null && (gt.Size == 0 || gh.Size == 0 || gt.Size == gh.Size);
                 if (sameVersion && sizeOk)
@@ -593,13 +599,59 @@ private static async Task<UpdateInfo?> CheckManifestAsync(string manifestUrl, Ca
         }
         var info = JsonSerializer.Deserialize<UpdateInfo>(json,
             new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        if (info == null || string.IsNullOrWhiteSpace(info.Version) || string.IsNullOrWhiteSpace(info.Url))
-            return null;
+        if (info == null || string.IsNullOrWhiteSpace(info.Version)) return null;
+
+        if (Platform.IsAndroid)
+        {
+            // 官方清单把安卓包单列一段：{"android":{"arm64":{"file":"…apk","sha256":"…"},"x64":{…}}}。
+            // 有就按本机 ABI 取（file 是 /dl/ 下的文件名），没有才回落到顶层 url。
+            if (TryPickAndroidAsset(json, out string apkUrl, out string apkSha, out long apkSize))
+            {
+                info.Url = apkUrl;
+                info.Sha256 = apkSha;
+                info.Size = apkSize;
+                if (string.IsNullOrWhiteSpace(info.Source)) info.Source = "official";
+            }
+            // 安卓只吃整包 APK：清单里写的是 Windows 安装器（网络安装器）时判为
+            // 「这条线路没有安卓包」，让上层回退到 GitHub / Gitee 的 assets（那边按 ABI 挑 apk）。
+            if (string.IsNullOrWhiteSpace(info.Url) ||
+                !info.Url.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) return null;
+        }
+        if (string.IsNullOrWhiteSpace(info.Url)) return null;
         // 清单里既可以直接写 build / code 字段，也可以只在 notes 里带那一行标记，两种都认
         WithBuildMarker(info);
         return IsUpgrade(info) ? info : null;
     }
     catch { return null; }
+}
+
+/// <summary>从官方清单的 android 段里挑本机 ABI 的整包 APK。</summary>
+private static bool TryPickAndroidAsset(string json, out string url, out string sha, out long size)
+{
+    url = ""; sha = ""; size = 0;
+    try
+    {
+        string abi = Platform.Rid.EndsWith("arm64", StringComparison.OrdinalIgnoreCase) ? "arm64" : "x64";
+        using var doc = JsonDocument.Parse(json);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object) return false;
+        if (!doc.RootElement.TryGetProperty("android", out var and) || and.ValueKind != JsonValueKind.Object)
+            return false;
+        if (!and.TryGetProperty(abi, out var slot) || slot.ValueKind != JsonValueKind.Object) return false;
+
+        string direct = slot.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String
+            ? u.GetString() ?? "" : "";
+        string file = slot.TryGetProperty("file", out var f) && f.ValueKind == JsonValueKind.String
+            ? f.GetString() ?? "" : "";
+        // file 是相对 /dl/ 的文件名；url 是完整地址（两者都写时以 url 为准）
+        url = direct.Length > 0 ? direct
+            : file.Length > 0 ? OfficialDownloadBase + file
+            : "";
+        if (slot.TryGetProperty("sha256", out var sh) && sh.ValueKind == JsonValueKind.String)
+            sha = (sh.GetString() ?? "").Trim();
+        if (slot.TryGetProperty("size", out var sz) && sz.TryGetInt64(out long szv)) size = szv;
+        return url.Length > 0;
+    }
+    catch { return false; }
 }
 
 /// <summary>把 Release 的 tag 规范化成版本号（去掉开头的 v）—— 界面上到处都会再补一个 "v"，不规范化就会显示成 "vv1.0.11"。</summary>
@@ -637,9 +689,11 @@ public static bool IsNewer(string remote, string local)
     return string.CompareOrdinal(rp, lp) > 0;
 }
 
-/// <summary>本机平台的更新包文件名（Windows 是 Setup.exe，Unix 是 core 的 tar.gz）。</summary>
+/// <summary>本机平台的更新包文件名（Windows 是 Setup.exe，安卓是 apk，Unix 是 core 的 tar.gz）。</summary>
 public static string InstallerFileName =>
-    Platform.IsWindows ? "deepsleep-Setup.exe" : "deepsleep-core.tar.gz";
+    Platform.IsWindows ? "deepsleep-Setup.exe"
+    : Platform.IsAndroid ? "deepsleep-update.apk"
+    : "deepsleep-core.tar.gz";
 
 /// <summary>远端这份更新是不是比本机新。 先比版本号；版本号相同时比内部构建号 —— 这就是「版本号不动、只改构建号」 也能把更新推下去的关键。</summary>
 public static bool IsUpgrade(UpdateInfo? info)
@@ -687,32 +741,56 @@ public static string DisplayOf(UpdateInfo? info)
 
 /// <summary>这个 Release 资产是不是本机平台可用的安装包。</summary>
 private static bool IsInstallerAsset(string name)
+    => IsInstallerAssetFor(name, Platform.IsWindows, Platform.IsAndroid, Platform.Rid, Platform.IsMacOS);
+
+/// <summary>平台参数化的资产筛选：参数化是为了能在非安卓机器上直接自检（见 worktmp/otaselect）。</summary>
+internal static bool IsInstallerAssetFor(string name, bool windows, bool android, string rid, bool macos)
 {
     string n = Path.GetFileName(name);
-    if (Platform.IsWindows)
+    if (windows)
     {
         // 只认 .exe；合并器（deepsleep-merge-setup.exe）是给 Gitee 分片用户手动拼包用的，
         // 绝不能被 OTA 当成安装包下载执行 —— 以前只判断 EndsWith(".exe")，它也符合，就会被误选。
         if (!n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return false;
         return !n.Contains("merge-setup", StringComparison.OrdinalIgnoreCase);
     }
+    if (android)
+    {
+        // 安卓只认整包 APK。带 installer 字样的「网络安装器」是给新设备首次安装用的
+        // （它自己再去下载完整包），OTA 直接下它等于装了个下载器，必须排除。
+        if (!n.EndsWith(".apk", StringComparison.OrdinalIgnoreCase)) return false;
+        string t0 = n.ToLowerInvariant();
+        if (t0.Contains("installer") || t0.Contains("merge")) return false;
+        // 只认本机 ABI 那一份：deepsleep-4.0.0-android-arm64.apk / -android-x64.apk
+        return t0.Contains(rid);
+    }
     if (!name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)) return false;
     string t = name.ToLowerInvariant();
     // 认本机平台 + 架构那一份：linux-x64 / linux-arm64 / osx-arm64 / osx-x64
-    if (!t.Contains(Platform.Rid)) return false;
-    return Platform.IsMacOS || t.Contains("linux");
+    if (!t.Contains(rid)) return false;
+    return macos || t.Contains("linux");
 }
 
 /// <summary>给候选安装包打分（分越高越优先）。</summary>
 private static int PlatformScore(string name)
+    => PlatformScoreFor(name, Platform.IsWindows, Platform.IsAndroid);
+
+/// <summary>平台参数化的打分（同样为了自检）。</summary>
+internal static int PlatformScoreFor(string name, bool windows, bool android)
 {
     string n = name.ToLowerInvariant();
     int score = 0;
     if (n.Contains("deepsleep")) score += 2;
-    if (Platform.IsWindows)
+    if (windows)
     {
         if (n.Contains("setup")) score += 4;
         if (n.Contains("install")) score += 1;
+    }
+    else if (android)
+    {
+        // 名字里带 android 且 ABI 对得上的一律优先；带 installer 的降权（正常情况下已经被筛掉了）
+        if (n.Contains("android")) score += 3;
+        if (n.Contains("installer")) score -= 5;
     }
     else
     {
@@ -1227,11 +1305,25 @@ private static void VerifyHash(string file, string expectedHex)
             $"更新包校验失败（SHA256 不匹配，已自动重下 {3} 次）：`n期望 {expectedHex.Trim().ToLowerInvariant()}`n实际 {actual.ToLowerInvariant()}`n文件大小 {new FileInfo(file).Length} 字节`n多半是下载被网络/代理截断，请重试，或到 Releases 页面手动下载安装包。");
 }
 
+/// <summary>安卓上真正拉起系统安装器的动作（由 DeepSleepAndroid 在启动时挂进来）。
+/// 内核是 net10.0 类库，拿不到 Android API，只能留钩子。</summary>
+public static Action<string>? AndroidInstallHook { get; set; }
+
 /// <summary>应用更新：写一个临时批处理——等待当前程序退出 → 静默安装新版本到原目录 → 重新启动程序。</summary>
 public static void ApplyAndRestart(string installerPath, string installDir, string exePath)
 {
     BackupUserConfig(installDir);      // 升级前先把 config.json 备份一份
     Directory.CreateDirectory(DownloadDir);
+    if (Platform.IsAndroid)
+    {
+        // 安卓没有「静默覆盖」：把下载好的完整 APK 交给系统安装器（PackageInstaller），
+        // 用户在系统弹窗里点「更新」才会真正装。装完系统会杀掉本进程并拉起新版本。
+        var hook = AndroidInstallHook;
+        if (hook == null)
+            throw new InvalidOperationException("安卓安装器未初始化：请重启应用后重试，或到官网下载 APK 手动安装。");
+        hook(installerPath);
+        return;
+    }
     if (!Platform.IsWindows) { ApplyAndRestartUnix(installerPath, installDir, exePath); return; }
     string script = Path.Combine(DownloadDir, "apply-update.cmd");
     var sb = new StringBuilder();

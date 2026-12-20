@@ -188,11 +188,11 @@ table.dl tr.rec td{background:rgba(10,132,255,.07)}
 </div></nav>
 
 <header class="hero"><div class="wrap">
-  <div class="badge">Windows 10 / 11 · macOS（.dmg） · Linux · Android · 4.0.0</div>
+  <div class="badge">Windows 10 / 11 · macOS（.dmg） · Linux · Android · 5.0.0 alpha · 预览版本，不保证稳定性</div>
   <h1>一个对话框，<em>融合所有模型</em></h1>
   <p class="lead">deepsleep 是一套融合 Agent 架构：对话、看图、画图、视频、音频、看视频六种模型共用一个上下文，聊到哪一步都能直接换能力，每个槽位还能各自接不同的接口。内核和界面分开，Windows、网页、安卓跑的是同一套。</p>
   <div class="cta">
-    <a class="btn pri" id="dlMain" href="/dl/deepsleep-Setup.exe?v=4.0.0">下载客户端</a>
+    <a class="btn pri" id="dlMain" href="/dl/deepsleep-Setup.exe?v=5.0.0">下载客户端</a>
     <a class="btn gho" id="dlSub" href="#download">所有平台安装包</a>
     <a class="btn gho" href="app/">免安装 · 打开网页版</a>
     <a class="btn gho" href="help/">帮助文档</a>
@@ -312,8 +312,8 @@ table.dl tr.rec td{background:rgba(10,132,255,.07)}
   <div class="grid g2">
     <div>
       <div class="step"><b class="n">1</b><div>下载并解压内核版，免安装
-        <p class="hint" style="margin:6px 0">Windows 用 <code>deepsleep-core-4.0.0-win-x64.zip</code>；Linux 用 <code>deepsleep_4.0.0_amd64.deb</code>或 <code>deepsleep-4.0.0-1.x86_64.rpm</code>，也可以下免安装的 <code>deepsleep-4.0.0-linux-x64.tar.gz</code>；macOS 用 <code>deepsleep-core-4.0.0-osx-arm64.tar.gz</code>。桌面版和内核版能力一样，区别只是桌面版默认开窗口，没有桌面环境就加 <code>--headless</code>只跑服务。</p>
-        <p><a class="btn pri sm" href="/dl/deepsleep-core-4.0.0-win-x64.zip" target="_blank" rel="noreferrer">deepsleep-core-4.0.0-win-x64.zip</a></p></div></div>
+        <p class="hint" style="margin:6px 0">Windows 用 <code>deepsleep-core-5.0.0-win-x64.zip</code>；Linux 用 <code>deepsleep_5.0.0_amd64.deb</code>或 <code>deepsleep-5.0.0-1.x86_64.rpm</code>，也可以下免安装的 <code>deepsleep-5.0.0-linux-x64.tar.gz</code>；macOS 用 <code>deepsleep-core-5.0.0-osx-arm64.tar.gz</code>。桌面版和内核版能力一样，区别只是桌面版默认开窗口，没有桌面环境就加 <code>--headless</code>只跑服务。</p>
+        <p><a class="btn pri sm" href="/dl/deepsleep-core-5.0.0-win-x64.zip" target="_blank" rel="noreferrer">deepsleep-core-5.0.0-win-x64.zip</a></p></div></div>
       <div class="step"><b class="n">2</b><div>运行内核。Windows 双击 <code>deepsleep-core.exe</code>，Linux 和 macOS 执行 <code>./deepsleep.sh</code>
         <p>Windows 会打开本机首页，Linux 和 macOS 直接开一个原生窗口。服务器或 SSH 上加 <code>--headless</code>只跑服务。</p>
         <p>启动时会打印端口和配对令牌，在别的设备上连接要用。</p></div></div>
@@ -389,37 +389,37 @@ table.dl tr.rec td{background:rgba(10,132,255,.07)}
   <div class="tw"><table class="dl">
     <tr><th>文件</th><th>说明</th><th></th></tr>
     <tr data-os="win" data-rec="1"><td><code>deepsleep-Setup.exe</code></td><td>安装器（约 120 KB），双击后自动下载最新整包并安装，带开始菜单和静默升级</td>
-        <td><a class="btn pri sm" href="/dl/deepsleep-Setup.exe?v=4.0.0">下载</a></td></tr>
-    <tr data-os="win"><td><code>deepsleep-4.0.0-win-x64.zip</code></td><td>便携版，解压就能跑，不写注册表</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-win-x64.zip">下载</a></td></tr>
-    <tr data-os="win"><td><code>deepsleep-core-4.0.0-win-x64.zip</code></td><td>内核版（Windows），解压即用，配合网页端操控本机</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-core-4.0.0-win-x64.zip">下载</a></td></tr>
-    <tr data-os="linux"><td><code>deepsleep_4.0.0_amd64.deb</code></td><td>桌面版 · Debian / Ubuntu（x86_64）：<code>sudo apt install ./deepsleep_4.0.0_amd64.deb</code>，装完在应用菜单里搜 deepsleep</td>
-        <td><a class="btn pri sm" href="/dl/deepsleep_4.0.0_amd64.deb">下载</a></td></tr>
-    <tr data-os="linux"><td><code>deepsleep_4.0.0_arm64.deb</code></td><td>桌面版 · Debian / Ubuntu（ARM64）</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep_4.0.0_arm64.deb">下载</a></td></tr>
-    <tr data-os="linux"><td><code>deepsleep-4.0.0-1.x86_64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（x86_64）：<code>sudo dnf install ./deepsleep-4.0.0-1.x86_64.rpm</code></td>
-        <td><a class="btn pri sm" href="/dl/deepsleep-4.0.0-1.x86_64.rpm">下载</a></td></tr>
-    <tr data-os="linux"><td><code>deepsleep-4.0.0-1.aarch64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（aarch64）</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-1.aarch64.rpm">下载</a></td></tr>
-    <tr data-os="linux" data-rec="1"><td><code>deepsleep-4.0.0-linux-x64.tar.gz</code></td><td>免安装 · Linux x86_64，解压后 <code>./deepsleep.sh</code>开窗口，服务器加 <code>--headless</code>只跑服务</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-linux-x64.tar.gz">下载</a></td></tr>
-    <tr data-os="linux"><td><code>deepsleep-4.0.0-linux-arm64.tar.gz</code></td><td>免安装 · Linux ARM64</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-linux-arm64.tar.gz">下载</a></td></tr>
-    <tr data-os="android" data-rec="1"><td><code>deepsleep-4.0.0-android-arm64.apk</code></td><td>安卓版（真机，arm64），装完免登录就能用</td>
-        <td><a class="btn pri sm" href="/dl/deepsleep-4.0.0-android-arm64.apk">下载</a></td></tr>
-    <tr data-os="android"><td><code>deepsleep-4.0.0-android-x64.apk</code></td><td>安卓版（模拟器 / x86 平板）</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-android-x64.apk">下载</a></td></tr>
-    <tr data-os="mac" data-rec="1"><td><code>deepsleep-4.0.0-osx-arm64.dmg</code></td><td>macOS 桌面版（Apple 芯片）：打开镜像，把 deepsleep 拖进「应用程序」。首次打开要右键 → 打开（没买 Apple 证书，属于正常拦截）</td>
-        <td><a class="btn pri sm" href="/dl/deepsleep-4.0.0-osx-arm64.dmg">下载</a></td></tr>
-    <tr data-os="mac"><td><code>deepsleep-4.0.0-osx-x64.dmg</code></td><td>macOS 桌面版（Intel 芯片），同上</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-4.0.0-osx-x64.dmg">下载</a></td></tr>
-    <tr data-os="mac"><td><code>deepsleep-core-4.0.0-osx-arm64.tar.gz</code></td><td>macOS 内核版（Apple 芯片），免安装：解压后 <code>./deepsleep.sh</code> 开窗口</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-core-4.0.0-osx-arm64.tar.gz">下载</a></td></tr>
-    <tr data-os="mac"><td><code>deepsleep-core-4.0.0-osx-x64.tar.gz</code></td><td>macOS 内核版（Intel）</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-core-4.0.0-osx-x64.tar.gz">下载</a></td></tr>
-    <tr><td><code>deepsleep-universal-4.0.0.zip</code></td><td>万能安装程序，按系统自动下对应平台的包</td>
-        <td><a class="btn gho sm" href="/dl/deepsleep-universal-4.0.0.zip">下载</a></td></tr>
+        <td><a class="btn pri sm" href="/dl/deepsleep-Setup.exe?v=5.0.0">下载</a></td></tr>
+    <tr data-os="win"><td><code>deepsleep-5.0.0-win-x64.zip</code></td><td>便携版，解压就能跑，不写注册表</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-5.0.0-win-x64.zip">下载</a></td></tr>
+    <tr data-os="win"><td><code>deepsleep-core-5.0.0-win-x64.zip</code></td><td>内核版（Windows），解压即用，配合网页端操控本机</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-core-5.0.0-win-x64.zip">下载</a></td></tr>
+    <tr data-os="linux"><td><code>deepsleep_5.0.0_amd64.deb</code></td><td>桌面版 · Debian / Ubuntu（x86_64）：<code>sudo apt install ./deepsleep_5.0.0_amd64.deb</code>，装完在应用菜单里搜 deepsleep</td>
+        <td><a class="btn pri sm" href="/dl/deepsleep_5.0.0_amd64.deb">下载</a></td></tr>
+    <tr data-os="linux"><td><code>deepsleep_5.0.0_arm64.deb</code></td><td>桌面版 · Debian / Ubuntu（ARM64）</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep_5.0.0_arm64.deb">下载</a></td></tr>
+    <tr data-os="linux"><td><code>deepsleep-5.0.0-1.x86_64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（x86_64）：<code>sudo dnf install ./deepsleep-5.0.0-1.x86_64.rpm</code></td>
+        <td><a class="btn pri sm" href="/dl/deepsleep-5.0.0-1.x86_64.rpm">下载</a></td></tr>
+    <tr data-os="linux"><td><code>deepsleep-5.0.0-1.aarch64.rpm</code></td><td>桌面版 · Fedora / RHEL / openSUSE（aarch64）</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-5.0.0-1.aarch64.rpm">下载</a></td></tr>
+    <tr data-os="linux" data-rec="1"><td><code>deepsleep-5.0.0-linux-x64.tar.gz</code></td><td>免安装 · Linux x86_64，解压后 <code>./deepsleep.sh</code>开窗口，服务器加 <code>--headless</code>只跑服务</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-5.0.0-linux-x64.tar.gz">下载</a></td></tr>
+    <tr data-os="linux"><td><code>deepsleep-5.0.0-linux-arm64.tar.gz</code></td><td>免安装 · Linux ARM64</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-5.0.0-linux-arm64.tar.gz">下载</a></td></tr>
+    <tr data-os="android" data-rec="1"><td><code>deepsleep-5.0.0-android-arm64.apk</code></td><td>安卓版（真机，arm64），装完免登录就能用</td>
+        <td><a class="btn pri sm" href="/dl/deepsleep-5.0.0-android-arm64.apk">下载</a></td></tr>
+    <tr data-os="android"><td><code>deepsleep-5.0.0-android-x64.apk</code></td><td>安卓版（模拟器 / x86 平板）</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-5.0.0-android-x64.apk">下载</a></td></tr>
+    <tr data-os="mac" data-rec="1"><td><code>deepsleep-5.0.0-osx-arm64.dmg</code></td><td>macOS 桌面版（Apple 芯片）：打开镜像，把 deepsleep 拖进「应用程序」。首次打开要右键 → 打开（没买 Apple 证书，属于正常拦截）</td>
+        <td><a class="btn pri sm" href="/dl/deepsleep-5.0.0-osx-arm64.dmg">下载</a></td></tr>
+    <tr data-os="mac"><td><code>deepsleep-5.0.0-osx-x64.dmg</code></td><td>macOS 桌面版（Intel 芯片），同上</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-5.0.0-osx-x64.dmg">下载</a></td></tr>
+    <tr data-os="mac"><td><code>deepsleep-core-5.0.0-osx-arm64.tar.gz</code></td><td>macOS 内核版（Apple 芯片），免安装：解压后 <code>./deepsleep.sh</code> 开窗口</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-core-5.0.0-osx-arm64.tar.gz">下载</a></td></tr>
+    <tr data-os="mac"><td><code>deepsleep-core-5.0.0-osx-x64.tar.gz</code></td><td>macOS 内核版（Intel）</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-core-5.0.0-osx-x64.tar.gz">下载</a></td></tr>
+    <tr><td><code>deepsleep-universal-5.0.0.zip</code></td><td>万能安装程序，按系统自动下对应平台的包</td>
+        <td><a class="btn gho sm" href="/dl/deepsleep-universal-5.0.0.zip">下载</a></td></tr>
     <tr><td>网页版</td><td>不用下载，浏览器直接打开</td>
         <td><a class="btn gho sm" href="app/">打开网页版</a></td></tr>
   </table></div>
@@ -470,7 +470,7 @@ table.dl tr.rec td{background:rgba(10,132,255,.07)}
 /* 按访问者的系统直接给对应的安装包：首屏按钮点下去就是文件，不再让人自己在一堆表里找。
    UA 认不出来的（比如少见的 Linux 发行版）就退回「所有平台安装包」。 */
 (function(){
-  var V = '4.0.0', D = '/dl/';
+  var V = '5.0.0', D = '/dl/';
   var ua = navigator.userAgent || '';
   var isAndroid = /Android/i.test(ua);
   // iPadOS 13+ 的 Safari 报的是 Macintosh UA，但会带 Mobile/；桌面 Mac 不带。

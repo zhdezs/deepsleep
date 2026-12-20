@@ -170,7 +170,7 @@ public sealed partial class Kernel
         _ => "每 " + t.EveryMinutes + "分钟 → " + Trunc1(t.Prompt),
     };
 
-    private static string Trunc1(string s) => (s ?? "").Length <= 40 ? (s ?? "") : s[..40] + "…";
+    private static string Trunc1(string? s) { string v = s ?? ""; return v.Length <= 40 ? v : v[..40] + "…"; }
 
     private void StartTriggerLoop()
     {

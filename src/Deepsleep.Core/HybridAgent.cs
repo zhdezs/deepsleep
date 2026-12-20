@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 namespace TrollWrangler;
 
 /// <summary>
-/// 混合 Agent：把「对话 / 看图 / 画图 / 生视频 / 听音频 / 看视频」六件事配在同一份档案里。
+/// 混合 Agent：把「对话 / 看图 / 画图 / 生视频 / 听音频 / 看视频 / 语音生成」七件事配在同一份档案里。
 ///
 /// 关键点是**共用同一个会话历史**：它不是一个新引擎，而是给现有 Agent 换一套模型绑定，
 /// 所以主模型说的话、看图得到的描述、生图用的提示词，本来就是同一条对话里的上下文。
@@ -21,6 +21,15 @@ public sealed class HybridAgent
     public string ApiKey { get; set; } = "";
     public string ApiFormat { get; set; } = "openai";
 
+    /// <summary>这个档案的自定义请求体（JSON 对象），合并进对话请求；留空沿用全局设置里的那份。</summary>
+    public string ExtraBody { get; set; } = "";
+
+    /// <summary>
+    /// 绑定的供应商（键是供应商地址，见 ApiProfiles）。绑了就用那一家的地址和 Key，重启、换 Key 都跟着走；
+    /// 留空 = 自己手填地址和 Key。
+    /// </summary>
+    public string ProviderUrl { get; set; } = "";
+
     /// <summary>主模型：负责对话 + 默认的看图（能看图的模型直接内联图片）。</summary>
     public string ChatModel { get; set; } = "";
     /// <summary>图片识别专用模型。留空 = 用主模型看（主模型支持视觉时最省一次调用）。</summary>
@@ -33,6 +42,16 @@ public sealed class HybridAgent
     public string AudioModel { get; set; } = "";
     /// <summary>视频识别模型。留空 = 走「抽帧 + 看图模型」兜底。</summary>
     public string VideoUnderstandModel { get; set; } = "";
+    /// <summary>语音生成（TTS）。填音色 id（DeepSeek：stella 女声 / tide 男声；OpenAI 兼容：模型名）。留空 = 不会合成语音。</summary>
+    public string TtsModel { get; set; } = "";
+
+    // ---- 编排（SuperAgent 架构）------------------------------------------
+    // 主模型就是 Router：收消息、判定、派活都由主对话自己做，所以这里没有 Router 槽 ——
+    // 有的话就会把主模型架空（界面标着主模型，实际跑的是 Router 槽那个）。
+    // Worker 是真实存在的第二路（子任务干活），可以单独指模型。
+
+    /// <summary>Worker 模型。留空 = 跟随主模型。</summary>
+    public string WorkerModel { get; set; } = "";
 
     // ---- 槽位级「高级选项」----------------------------------------------
     // 一个槽位可以指向完全不同的服务（别家的地址 + 别家的 Key），留空就沿用 Agent 级的。
@@ -59,6 +78,8 @@ public sealed class HybridAgent
     public HybridSlotApi VideoAdv { get; set; } = new();
     public HybridSlotApi AudioAdv { get; set; } = new();
     public HybridSlotApi VideoUnderstandAdv { get; set; } = new();
+    public HybridSlotApi WorkerAdv { get; set; } = new();
+    public HybridSlotApi TtsAdv { get; set; } = new();
 
     /// <summary>按槽位键（chatModel / visionModel …）取它的高级选项。</summary>
     public HybridSlotApi AdvOf(string slotKey) => slotKey switch
@@ -68,12 +89,14 @@ public sealed class HybridAgent
         "videoModel" => VideoAdv,
         "audioModel" => AudioAdv,
         "videoUnderstandModel" => VideoUnderstandAdv,
+        "workerModel" => WorkerAdv,
+        "ttsModel" => TtsAdv,
         _ => ChatAdv,
     };
 
     /// <summary>有几个槽位用了独立接口（界面上显示「N 个独立接口」）。</summary>
     [JsonIgnore]
-    public int AdvCount => new[] { ChatAdv, VisionAdv, ImageAdv, VideoAdv, AudioAdv, VideoUnderstandAdv }
+    public int AdvCount => new[] { ChatAdv, VisionAdv, ImageAdv, VideoAdv, AudioAdv, VideoUnderstandAdv, WorkerAdv, TtsAdv }
         .Count(a => a != null && a.Any);
 
 
@@ -82,13 +105,14 @@ public sealed class HybridAgent
 
     public string Updated { get; set; } = "";
 
-    /// <summary>用户手填的混合 Agent 至少要有地址和主模型才算配好。</summary>
+    /// <summary>用户手填的混合 Agent 至少要有地址（或绑定的供应商）和主模型才算配好。</summary>
     [JsonIgnore]
-    public bool Configured => ChatModel.Trim().Length > 0 && (BuiltIn || ApiUrl.Trim().Length > 0);
+    public bool Configured => ChatModel.Trim().Length > 0 &&
+                              (BuiltIn || !string.IsNullOrWhiteSpace(ProviderUrl) || ApiUrl.Trim().Length > 0);
 
-    /// <summary>六个槽位里有几个填了（界面上的「4/6」）。</summary>
+    /// <summary>七个槽位里有几个填了（界面上的「4/7」）。</summary>
     [JsonIgnore]
-    public int SlotCount => new[] { ChatModel, VisionModel, ImageModel, VideoModel, AudioModel, VideoUnderstandModel }
+    public int SlotCount => new[] { ChatModel, VisionModel, ImageModel, VideoModel, AudioModel, VideoUnderstandModel, TtsModel }
         .Count(s => !string.IsNullOrWhiteSpace(s));
 
     // ---- 地址推导 -------------------------------------------------------
@@ -108,7 +132,13 @@ public sealed class HybridAgent
     public static string RootOf(string? url)
     {
         string u = (url ?? "").Trim().TrimEnd('/');
-        foreach (string tail in new[] { TailChat, TailImage, TailVideo })
+        foreach (string tail in new[]
+                 {
+                     TailChat, TailImage, TailVideo,
+                     // 语音那几条也算「接口尾巴」：用户把整条 TTS 地址粘进来时，
+                     // 根地址得退回去，否则拼出来就是 …/tools/tts/audio/speech
+                     "/tools/tts", "/tools/asr", "/audio/speech", "/audio/transcriptions",
+                 })
         {
             if (u.EndsWith(tail, StringComparison.OrdinalIgnoreCase))
             {
@@ -124,6 +154,21 @@ public sealed class HybridAgent
     [JsonIgnore] public string VideoUrl => Join(TailVideo);
     /// <summary>音频识别走的是对话接口（input_audio 是消息内容的一种）。</summary>
     [JsonIgnore] public string AudioUrl => ChatUrl;
+    /// <summary>语音合成：DeepSeek 是 /v1/tools/tts（返回 PCM），别家 OpenAI 兼容是 /v1/audio/speech。
+    /// anthropic 协议那类地址（…/anthropic/v1/messages）推不出来，返回空 —— 这时必须在槽位里显式填。</summary>
+    [JsonIgnore]
+    public string TtsUrl
+    {
+        get
+        {
+            string u = (ApiUrl ?? "").Trim();
+            if (u.Contains("api.deepseek.com", StringComparison.OrdinalIgnoreCase))
+                return u.EndsWith("/tools/tts", StringComparison.OrdinalIgnoreCase)
+                    ? u : "https://api.deepseek.com/v1/tools/tts";
+            if (u.Contains("/anthropic/", StringComparison.OrdinalIgnoreCase)) return "";
+            return Join("/audio/speech");
+        }
+    }
 
     private string Join(string tail)
     {
@@ -147,6 +192,9 @@ public sealed class HybridAgent
     public string UrlOf(HybridSlotApi? adv, string tail) =>
         adv != null && adv.HasUrl ? SlotUrl(adv.Url, tail) : Join(tail);
 
+    /// <summary>语音槽位的实际地址：填了独立地址就用它，否则按 Agent 的根地址推。</summary>
+    public string TtsUrlOf() => TtsAdv != null && TtsAdv.HasUrl ? TtsAdv.Url.Trim() : TtsUrl;
+
     /// <summary>槽位的实际 Key：填了独立的就用独立的。</summary>
     public string KeyOf(HybridSlotApi? adv) =>
         adv != null && adv.HasKey ? adv.Key.Trim() : (ApiKey ?? "").Trim();
@@ -154,11 +202,15 @@ public sealed class HybridAgent
     public HybridAgent Clone() => new()
     {
         Id = Id, Name = Name, ApiUrl = ApiUrl, ApiKey = ApiKey, ApiFormat = ApiFormat,
+        ExtraBody = ExtraBody, ProviderUrl = ProviderUrl,
         ChatModel = ChatModel, VisionModel = VisionModel, ImageModel = ImageModel,
         VideoModel = VideoModel, AudioModel = AudioModel, VideoUnderstandModel = VideoUnderstandModel,
+        TtsModel = TtsModel,
+        WorkerModel = WorkerModel,
         BuiltIn = BuiltIn, Updated = Updated,
         ChatAdv = CopyAdv(ChatAdv), VisionAdv = CopyAdv(VisionAdv), ImageAdv = CopyAdv(ImageAdv),
         VideoAdv = CopyAdv(VideoAdv), AudioAdv = CopyAdv(AudioAdv), VideoUnderstandAdv = CopyAdv(VideoUnderstandAdv),
+        WorkerAdv = CopyAdv(WorkerAdv), TtsAdv = CopyAdv(TtsAdv),
     };
 
     private static HybridSlotApi CopyAdv(HybridSlotApi? a) => new()
@@ -166,12 +218,27 @@ public sealed class HybridAgent
         Url = a?.Url ?? "", Key = a?.Key ?? "", Format = a?.Format ?? "",
     };
 
+    /// <summary>
+    /// 把绑定的供应商补成实际参数：地址用供应商地址，Key / 协议用那家档案里的。
+    /// 不改原对象（返回副本），供应商改了 Key，这里的下一次请求自动跟上。
+    /// </summary>
+    public HybridAgent WithProvider(string url, string key, string format)
+    {
+        if (string.IsNullOrWhiteSpace(ProviderUrl)) return this;
+        var c = Clone();
+        c.ApiUrl = ProviderUrl.Trim();
+        if (!string.IsNullOrWhiteSpace(key)) c.ApiKey = key.Trim();
+        if (!string.IsNullOrWhiteSpace(format)) c.ApiFormat = format.Trim();
+        return c;
+    }
+
     /// <summary>落盘用：不含令牌（内置 Agent 的 Key 存在 GatewayToken 里，不进这个列表）。</summary>
     public HybridAgent WithoutSecret()
     {
         var c = Clone();
         c.ApiKey = "";
-        foreach (var a in new[] { c.ChatAdv, c.VisionAdv, c.ImageAdv, c.VideoAdv, c.AudioAdv, c.VideoUnderstandAdv })
+        foreach (var a in new[] { c.ChatAdv, c.VisionAdv, c.ImageAdv, c.VideoAdv, c.AudioAdv, c.VideoUnderstandAdv,
+                                  c.WorkerAdv, c.TtsAdv })
             a.Key = "";
         return c;
     }
@@ -188,8 +255,8 @@ public static class HybridDefaults
     public const string DefaultId = "deepsleep-default";
 
     /// <summary>各槽位用的模型（改这里就等于改所有新装用户的默认）。</summary>
-    public const string MainModel = "gpt-6.2-sol";
-    public const string MediaModel = "gemini-2.5-flash";
+    public const string MainModel = "gemini-3.8-flash";
+    public const string MediaModel = "gemini-3.8-flash";
     public const string ImageModel = "gpt-image-2.6";
 
     /// <summary>构造内置「默认」Agent；token 是服务器按微信账号签发的访问令牌，可为空（未绑定时）。</summary>

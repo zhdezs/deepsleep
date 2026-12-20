@@ -42,10 +42,17 @@ public static class WebCrawler
         return hc;
     }
 
-    /// <summary>依次尝试各引擎，返回第一个成功解析出结果（且已解跳转）的引擎名与结果。</summary>
+    /// <summary>依次尝试各引擎，返回第一个成功解析出结果（且已解跳转）的引擎名与结果。
+    /// 登录了 DeepSeek 账号就先走它的 /tools/search：结构化结果、没有验证码、比抓结果页稳。</summary>
     public static async Task<(string Engine, List<SearchHit> Hits)> SearchAsync(
         string query, CancellationToken ct, int limit = 8)
     {
+        if (DeepSeekTools.Token != null)
+        {
+            var ds = await DeepSeekTools.SearchAsync(query, limit, ct).ConfigureAwait(false);
+            if (ds.Count > 0) return ("DeepSeek", ds);
+        }
+
         var tries = new (string Name, string Url, Func<string, List<SearchHit>> Parse)[]
         {
             ("Bing", "https://cn.bing.com/search?q=" + Uri.EscapeDataString(query), ParseBing),
@@ -82,6 +89,10 @@ public static class WebCrawler
     /// <summary>抓取网页正文（去脚本/样式/标签，压缩空白），供「抓取网页」与搜索摘要复用。</summary>
     public static async Task<string> FetchTextAsync(string url, CancellationToken ct, int maxChars = 8000)
     {
+        // 有账号先走 /tools/fetch：它自己处理正文提取，比正则剥标签干净得多
+        var ds = await DeepSeekTools.FetchAsync(url, ct, maxChars).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(ds)) return ds;
+
         using var hc = NewClient(TimeSpan.FromSeconds(25));
         string html = await GetStringAsync(hc, url, ct);
         return Truncate(CleanHtml(html), maxChars);

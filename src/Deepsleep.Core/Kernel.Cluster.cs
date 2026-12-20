@@ -58,8 +58,8 @@ public sealed partial class Kernel
 
     private string ClusterStatusText()
     {
-        // 内置「默认」下不报模型名
-        string backend = HideModelTag ? "默认（内置融合 Agent）" : _clusterAgent.Backend switch
+        // 内置「默认」已下线：这里只描述「什么都没配」的状态
+        string backend = HideModelTag ? "未配置（去设置绑供应商，或登录 DeepSeek 账号）" : _clusterAgent.Backend switch
         {
             "api" => $"外部 API（{_config.ApiModel}）",
             "llm" => $"本地 Ollama（{_config.OllamaModel}）",

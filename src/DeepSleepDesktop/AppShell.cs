@@ -216,6 +216,42 @@ internal sealed class AppShell : IDisposable
                 if (path != null) await _kernel.InvokeAsync(JsonSerializer.Serialize(new { cmd = "skillInstallFolder", path }));
                 return Ok(id);
             }
+            case "wfPickMedia":
+            {
+                // 同 Windows 版：素材只传路径，不把视频塞进 JSON
+                string sid = "", wid = "", node = "";
+                try
+                {
+                    using var doc = JsonDocument.Parse(json);
+                    var r = doc.RootElement;
+                    if (r.TryGetProperty("sid", out var s1)) sid = s1.ToString();
+                    if (r.TryGetProperty("wid", out var s2)) wid = s2.GetString() ?? "";
+                    if (r.TryGetProperty("node", out var s3)) node = s3.GetString() ?? "";
+                }
+                catch { }
+                string? path = PickFile();
+                if (path != null)
+                    await _kernel.InvokeAsync(JsonSerializer.Serialize(new
+                    {
+                        cmd = "workflowSetMedia", sid = int.TryParse(sid, out int sv) ? sv : 0, wid, node, path,
+                    }));
+                return Ok(id);
+            }
+            case "runtimePickDir":
+            {
+                // 运行时包目录：选完直接把路径给内核，由它探测 ffmpeg / Blender
+                string? path = PickFolder();
+                if (path != null)
+                    await _kernel.InvokeAsync(JsonSerializer.Serialize(new { cmd = "runtimeSetDir", path }));
+                return Ok(id);
+            }
+            case "runtimePickZip":
+            {
+                string? path = PickFile();
+                if (path != null)
+                    await _kernel.InvokeAsync(JsonSerializer.Serialize(new { cmd = "runtimeInstall", path }));
+                return Ok(id);
+            }
             case "showWindow":
                 ShowMain();
                 return Ok(id);

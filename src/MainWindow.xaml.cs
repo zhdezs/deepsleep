@@ -33,6 +33,10 @@ public sealed partial class MainWindow : Window
     private bool _tunnelOn;
     private PetChatWindow? _petChat;
     private bool _closing;
+    /// <summary>托盘图标：点关闭不退出，缩到右下角；托盘菜单「退出」才真结束。</summary>
+    private TrayIcon? _tray;
+    /// <summary>真的要退出了（托盘菜单退出 / 更新重启 / 界面里的退出），关闭拦截要放行。</summary>
+    private bool _reallyExit;
 
     public MainWindow()
     {
@@ -50,6 +54,10 @@ public sealed partial class MainWindow : Window
         _dataDir = Path.Combine(AppContext.BaseDirectory, "data");
         Directory.CreateDirectory(_dataDir);
 
+        // 托盘要放在 _dataDir 赋值之后：SetupTray 里的日志会写 data\shell.log，
+        // 早于赋值调用会让 Path.Combine(null, …) 抛异常、日志被吞掉（排查时就什么都看不到）。
+        SetupTray(hwnd, appWindow);
+
         _web = Web;
         _kernel.Push += OnKernelPush;
         try { _kernel.Init(_dataDir); }
@@ -63,6 +71,8 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            try { _tray?.Dispose(); } catch { }
+            _tray = null;
             try { CoreServer.Stop(); } catch { }
             try { _kernel.Shutdown(); } catch { }
             try { _petChat?.Close(); } catch { }
@@ -70,6 +80,70 @@ public sealed partial class MainWindow : Window
             _pet = null;
             _petChat = null;
         };
+    }
+
+    // 托盘
+
+    /// <summary>
+    /// 建托盘图标，并把「点窗口关闭按钮」改成「缩到托盘」。
+    /// 托盘建不起来（极少数精简系统）时退回原行为：关闭即退出，不影响主流程。
+    /// </summary>
+    private void SetupTray(IntPtr hwnd, AppWindow appWindow)
+    {
+        try
+        {
+            _tray = new TrayIcon(hwnd, ShowMainWindow, ExitFromTray, () => !_reallyExit && !_closing);
+            if (_tray.SizeWarning is { } warn) Log(warn);
+            else Log("托盘已就绪（cbSize 正常）");
+        }
+        catch (Exception ex)
+        {
+            _tray = null;
+            Log("托盘不可用（关闭按钮仍为退出）：" + ex.Message);
+            return;
+        }
+
+        appWindow.Closing += (_, e) =>
+        {
+            if (_reallyExit || _closing) return;
+            if (_tray == null || !_tray.Ok) return;
+            // 拦下关闭：窗口藏起来，进程和内核服务继续跑（远程提问照样能用）
+            e.Cancel = true;
+            try { AppWindow.Hide(); } catch { }
+            _tray.HintOnce();
+        };
+    }
+
+    /// <summary>托盘点击 / 菜单「打开」：显示并激活主窗口。</summary>
+    private void ShowMainWindow()
+    {
+        try
+        {
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                try { AppWindow.Show(); Activate(); } catch { }
+            });
+        }
+        catch { }
+    }
+
+    /// <summary>托盘菜单「退出」：真正结束进程（放行关闭拦截，走正常的清理流程）。</summary>
+    private void ExitFromTray()
+    {
+        try { DispatcherQueue.TryEnqueue(QuitGracefully); } catch { }
+    }
+
+    /// <summary>
+    /// 唯一的「真退出」入口：先摘掉托盘、放行关闭拦截，再退。
+    /// 界面退出按钮、升级重启、启动失败兜底都走这里，
+    /// 避免哪天加了新退出路径却忘了置 _reallyExit，导致点了退出没反应（窗口只是又被藏起来）。
+    /// </summary>
+    private void QuitGracefully()
+    {
+        _reallyExit = true;
+        try { _tray?.Dispose(); } catch { }
+        _tray = null;
+        App.ExitApp();
     }
 
     // 标题栏 / 主题
@@ -191,7 +265,9 @@ public sealed partial class MainWindow : Window
             try { BarTitle.Text = "deepsleep · 授权登录中…"; } catch { }
 
             var dispatcher = AuthWeb.DispatcherQueue;
-            _ = dispatcher.TryEnqueue(async () => await InitAuthWebAsync(url));
+            // 传已经归一化过的 _authUrl（上面 url ?? "" 的结果）：直接把可空的 url 传下去，
+            // 方法里 url.Substring 会 NRE，被 catch 吞成「初始化授权窗口失败」，窗口一闪就关。
+            _ = dispatcher.TryEnqueue(async () => await InitAuthWebAsync(_authUrl));
             return true;
         }
         catch (Exception ex)
@@ -204,6 +280,13 @@ public sealed partial class MainWindow : Window
 
     private async Task InitAuthWebAsync(string url)
     {
+        // 没有地址就没什么可导航的：早退并收窗，别让一个空白授权页挂在那儿
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            Log("授权地址为空，取消打开授权窗口");
+            CloseAuthWindow();
+            return;
+        }
         try
         {
             // 复用已经建好的 WebView2：重复点「一键绑定」时 EnsureCoreWebView2Async 会抛
@@ -408,7 +491,7 @@ public sealed partial class MainWindow : Window
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(12));
-                DispatcherQueue.TryEnqueue(() => { try { App.ExitApp(); } catch { } });
+                DispatcherQueue.TryEnqueue(() => { try { QuitGracefully(); } catch { } });
             }
             catch { }
         });
@@ -491,6 +574,43 @@ public sealed partial class MainWindow : Window
                     await _kernel.InvokeAsync(JsonSerializer.Serialize(new { cmd = "skillInstallFolder", path }));
                 return Ok(id);
             }
+            case "wfPickMedia":
+            {
+                // 工作流素材走原生选文件：只把路径交给内核，
+                // 不把整段视频转成 base64 过一遍 JSON 通道。
+                string sid = "", wid = "", node = "";
+                try
+                {
+                    using var doc = JsonDocument.Parse(json);
+                    var r = doc.RootElement;
+                    if (r.TryGetProperty("sid", out var s1)) sid = s1.ToString();
+                    if (r.TryGetProperty("wid", out var s2)) wid = s2.GetString() ?? "";
+                    if (r.TryGetProperty("node", out var s3)) node = s3.GetString() ?? "";
+                }
+                catch { }
+                string? path = await PickFileAsync();
+                if (path != null)
+                    await _kernel.InvokeAsync(JsonSerializer.Serialize(new
+                    {
+                        cmd = "workflowSetMedia", sid = int.TryParse(sid, out int sv) ? sv : 0, wid, node, path,
+                    }));
+                return Ok(id);
+            }
+            case "runtimePickDir":
+            {
+                // 运行时包目录：选完直接把路径给内核，由它探测 ffmpeg / Blender
+                string? path = await PickFolderAsync();
+                if (path != null)
+                    await _kernel.InvokeAsync(JsonSerializer.Serialize(new { cmd = "runtimeSetDir", path }));
+                return Ok(id);
+            }
+            case "runtimePickZip":
+            {
+                string? path = await PickFileAsync();
+                if (path != null)
+                    await _kernel.InvokeAsync(JsonSerializer.Serialize(new { cmd = "runtimeInstall", path }));
+                return Ok(id);
+            }
             case "showWindow":
                 try { AppWindow.Show(); Activate(); } catch { }
                 return Ok(id);
@@ -510,7 +630,7 @@ public sealed partial class MainWindow : Window
                 return Ok(id);
             }
             case "quitApp":
-                App.ExitApp();
+                QuitGracefully();
                 return Ok(id);
             default:
                 return await _kernel.InvokeAsync(json);
@@ -560,7 +680,7 @@ public sealed partial class MainWindow : Window
                 try { DispatcherQueue.TryEnqueue(() => { try { AppWindow.Hide(); } catch { } }); } catch { }
                 return Task.FromResult<string?>("{\"id\":" + id + ",\"ok\":true}");
             case "quitApp":
-                try { DispatcherQueue.TryEnqueue(() => App.ExitApp()); } catch { }
+                try { DispatcherQueue.TryEnqueue(() => QuitGracefully()); } catch { }
                 return Task.FromResult<string?>("{\"id\":" + id + ",\"ok\":true}");
             default:
                 return Task.FromResult<string?>(null);
@@ -701,11 +821,22 @@ public sealed partial class MainWindow : Window
     }
     // 桌面桌宠（原生透明窗口）+ 桌宠聊天浮窗（HTML）
 
+    /// <summary>虚拟光标：屏幕上那只「AI 鼠标」。懒创建、全局一个；没有交互式桌面时静默跳过。</summary>
+    private static void EnsureCursorGhost(string rawPath)
+    {
+        if (ComputerUse.Ghost != null) return;
+        try { ComputerUse.Ghost = new CursorGhost(File.Exists(rawPath) ? rawPath : null); }
+        catch { ComputerUse.Ghost = null; }
+    }
+
     /// <summary>按配置显示 / 关闭桌宠（设置里改了开关立即生效，不必重启）。</summary>
     private void ApplyPetVisibility()
     {
         try
         {
+            // 虚拟光标不跟桌宠开关走：「操作电脑」要用它，桌宠关了它也得在
+            EnsureCursorGhost(Path.Combine(AppContext.BaseDirectory, "pet.raw"));
+
             if (!_kernel.Config.PetEnabled)
             {
                 _pet?.Dispose();

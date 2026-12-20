@@ -30,8 +30,11 @@ public sealed class VideoGenClient : IDisposable
     private bool IsArk => (Url ?? "").Contains("contents/generations/tasks", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>生成视频并保存到本地，返回本地文件路径；失败返回 null（原因见 LastError）。</summary>
+    /// <param name="imagePath">首帧图片（图生视频）。为空则是文生视频。</param>
+    /// <param name="duration">期望时长（秒），0 = 用接口默认值，不支持的协议会忽略。</param>
     public async Task<string?> GenerateAsync(string prompt, string? size = null,
-                                             CancellationToken ct = default)
+                                             CancellationToken ct = default,
+                                             string? imagePath = null, int duration = 0)
     {
         LastError = "";
         if (!Configured) { LastError = "没有配置视频 API Key"; return null; }
@@ -42,20 +45,45 @@ public sealed class VideoGenClient : IDisposable
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(TimeSpan.FromMinutes(10));
 
+            // 图生视频：各家都要 data URL（base64），先把文件读进来
+            string? imageData = null;
+            if (!string.IsNullOrWhiteSpace(imagePath))
+            {
+                try
+                {
+                    if (!File.Exists(imagePath)) { LastError = "首帧图片不存在：" + imagePath; return null; }
+                    string mime = Path.GetExtension(imagePath).ToLowerInvariant() switch
+                    {
+                        ".png" => "image/png",
+                        ".webp" => "image/webp",
+                        _ => "image/jpeg",
+                    };
+                    imageData = "data:" + mime + ";base64," + Convert.ToBase64String(File.ReadAllBytes(imagePath));
+                }
+                catch (Exception ex) { LastError = "读首帧图片失败：" + ex.Message; return null; }
+            }
+
             // ---- 1) 提交任务 ----
             var payload = new System.Collections.Generic.Dictionary<string, object?>();
             if (IsArk)
             {
                 // Seedance：提示词走 content 数组；size 在这里当画幅比例用（16:9 / 9:16 / 1:1）
                 payload["model"] = Model;
-                payload["content"] = new object[] { new { type = "text", text = prompt } };
+                var content = new System.Collections.Generic.List<object> { new { type = "text", text = prompt } };
+                if (imageData != null)
+                    content.Add(new { type = "image_url", image_url = new { url = imageData } });
+                payload["content"] = content.ToArray();
                 if (!string.IsNullOrWhiteSpace(size) && size.Contains(':')) payload["ratio"] = size;
+                if (duration > 0) payload["duration"] = duration;
             }
             else
             {
                 payload["model"] = Model;
                 payload["prompt"] = prompt;
-                if (!string.IsNullOrWhiteSpace(size)) payload["size"] = size;
+                // 智谱的 size 要像素（1280x720）；前端给的是比例，这里换算一下
+                if (!string.IsNullOrWhiteSpace(size)) payload["size"] = SizeForRatio(size);
+                // 智谱 CogVideoX 的图生视频字段就叫 image_url，取值同样是 data URL
+                if (imageData != null) payload["image_url"] = imageData;
             }
 
             using var req = new HttpRequestMessage(HttpMethod.Post, Url);
@@ -124,6 +152,22 @@ public sealed class VideoGenClient : IDisposable
         }
         catch (OperationCanceledException) { LastError = ct.IsCancellationRequested ? "已取消" : "等待超时"; return null; }
         catch (Exception ex) { LastError = ex.Message; return null; }
+    }
+
+    /// <summary>比例 → 像素尺寸。已经是 WxH 的原样返回；认不出的比例退回 1280x720。</summary>
+    private static string SizeForRatio(string size)
+    {
+        string s = (size ?? "").Trim().ToLowerInvariant();
+        if (!s.Contains(':')) return s;
+        return s switch
+        {
+            "9:16" => "720x1280",
+            "1:1" => "1024x1024",
+            "4:3" => "1024x768",
+            "3:4" => "768x1024",
+            "16:9" => "1280x720",
+            _ => "1280x720",
+        };
     }
 
     /// <summary>查询地址：优先用用户给的模板（含 {id}），否则按智谱协议推导。</summary>

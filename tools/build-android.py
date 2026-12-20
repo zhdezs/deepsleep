@@ -1,4 +1,4 @@
-"""出安卓安装包：python tools/build-android.py [arm64|x64|all]
+r"""出安卓安装包：python tools/build-android.py [arm64|x64|all]
 
 真机用 arm64，模拟器 / x86 平板用 x64。产物直接落到 release\ 下，
 文件名带版本号和构建号，跟 Windows 包一个规矩。
@@ -25,16 +25,29 @@ def read_version():
     return (ver.group(1) if ver else "0.0.0", build.group(1) if build else "")
 
 
+def version_code(ver, build):
+    """APK 的 versionCode：安卓只认这个整数，版本号一样、构建号涨了也必须跟着涨，
+    否则 OTA 把新包交给系统安装器会被当成「同版本/降级」直接拒绝（应用未安装）。
+    4.0.0 + 构建 5 → 4_000_005；4.0.1 + 构建 0 → 4_010_000。"""
+    nums = [int(x) for x in re.findall(r"\d+", ver)] + [0, 0, 0]
+    bnums = [int(x) for x in re.findall(r"\d+", build or "")]
+    build_no = bnums[3] if len(bnums) > 3 else 0
+    return nums[0] * 1_000_000 + nums[1] * 10_000 + nums[2] * 100 + build_no
+
+
 def build(abi):
     print(f"==> 构建 android-{abi}")
+    ver, build_no = read_version()
+    code = version_code(ver, build_no)
+    print(f"    versionCode={code}（{ver} · build {build_no}）")
     # 必须先 clean：.NET Android 增量构建不会重写 libxamarin-app.so 里的 JNI typemap，
     # 改了 Activity / Application 结构后直接 publish，装上去会报
     # 「No implementation found for ... n_onCreate」然后闪退（踩过两次）。
     subprocess.run(["dotnet", "clean", PROJ, "-c", "Release", "-f", "net10.0-android",
-                    f"-p:RuntimeIdentifier=android-{abi}"],
+                    f"-p:RuntimeIdentifier=android-{abi}", f"-p:ApplicationVersion={code}"],
                    cwd=PROJ_DIR, capture_output=True)
     cmd = ["dotnet", "publish", PROJ, "-c", "Release", "-f", "net10.0-android",
-           f"-p:RuntimeIdentifier=android-{abi}"]
+           f"-p:RuntimeIdentifier=android-{abi}", f"-p:ApplicationVersion={code}"]
     r = subprocess.run(cmd, cwd=PROJ_DIR)
     if r.returncode != 0:
         print("构建失败：", " ".join(cmd))

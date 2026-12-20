@@ -1,12 +1,24 @@
 {
-  "version": "4.0.0",
-  "tag": "v4.0.0",
-  "package": "deepsleep-4.0.0-win-x64.zip",
-  "size": 75427937,
-  "sha256": "e7267e67e47b5d130e281799088837ae27b542e54f77aa753863932c41b231d4",
-  "released": "2026-11-29",
+  "version": "5.0.0",
+  "tag": "v5.0.0",
+  "package": "deepsleep-5.0.0-win-x64.zip",
+  "size": 75777576,
+  "sha256": "921e97c0a7f5ad0bc4c3afce7485030cc20077899e5183a84727659433463c24",
+  "released": "2026-12-20",
   "urls": [
-    "https://deepsleep.liziserver.site/dl/deepsleep-4.0.0-win-x64.zip"
+    "https://deepsleep.liziserver.site/dl/deepsleep-5.0.0-win-x64.zip"
   ],
-  "setup": "https://deepsleep.liziserver.site/dl/deepsleep-Setup.exe"
+  "setup": "https://deepsleep.liziserver.site/dl/deepsleep-Setup.exe",
+  "android": {
+    "arm64": {
+      "file": "deepsleep-5.0.0-android-arm64.apk",
+      "size": 6243788,
+      "sha256": "13047ef5042fd540e50aa86eb5aea315f49dcc85b80526d7f6406e7a8bb916ca"
+    },
+    "x64": {
+      "file": "deepsleep-5.0.0-android-x64.apk",
+      "size": 6342062,
+      "sha256": "a1e85ae5f0ccddff0048f94c61b2fafee53763e7a97d8c165c64f14228d8a0f5"
+    }
+  }
 }

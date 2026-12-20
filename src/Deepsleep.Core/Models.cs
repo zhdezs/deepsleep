@@ -28,6 +28,11 @@ public sealed class ChatItem
     public string? ImagePath { get; set; }
     /// <summary>附带的本地视频（生成视频工具的结果）。</summary>
     public string? VideoPath { get; set; }
+    /// <summary>
+    /// 这条回答合成好的语音（本地文件路径，按顺序拼成整段话）。
+    /// 存下来是为了「下次还能听」：重启后点气泡上的播放键，念的还是同一段音频，不用再花一次额度。
+    /// </summary>
+    public List<string> VoiceParts { get; set; } = new();
     public string AttachmentName { get; set; } = "";
     public string AttachmentSize { get; set; } = "";
     public bool CanAccept { get; set; } = true;
@@ -51,8 +56,14 @@ public sealed class ChatItem
     /// <summary>这条回答是哪个模型给的（显示在气泡下方）。Router / Worker 用不同模型时，用户一眼能看出谁在答。</summary>
     public string Model { get; set; } = "";
 
+    /// <summary>工具调用准备进度（已准备的字数，0 = 没有）。文本 JSON 协议下参数还在往外吐时显示。</summary>
+    public int Prep { get; set; }
+
     /// <summary>拆分卡片对应的 Worker 会话 id（0 = 不是拆分卡片）。点卡片能打开那个 Worker 的完整过程。</summary>
     public int WorkerSid { get; set; }
+
+    /// <summary>这张卡对应的文件检查点号（写入文件时自动生成）。&gt;0 时界面给一个「撤销这次写入」按钮。</summary>
+    public int CheckpointSeq { get; set; }
 }
 
 /// <summary>一个对话会话（AI 助手 kind=0 / Agent 集群 kind=2）。</summary>
@@ -60,9 +71,13 @@ public sealed class Conversation
 {
     public int Sid { get; set; }
     public int Kind { get; set; }
+    /// <summary>会话模式：normal（普通对话）/ design（多模态设计）。决定系统提示词与可用工具。</summary>
+    public string Mode { get; set; } = "normal";
     public string Title { get; set; } = "";
     public string Created { get; set; } = "";
     public bool IsPinned { get; set; }
+    /// <summary>归档：整个对话收进「设置 → 归档」，不出现在主列表；不是删消息。</summary>
+    public bool IsArchived { get; set; }
     public bool AutoApprove { get; set; }
     public Dictionary<string, DateTimeOffset> CapabilityGrants { get; set; } = new();
     public List<ChatItem> Items { get; } = new();

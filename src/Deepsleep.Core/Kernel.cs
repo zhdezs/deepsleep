@@ -35,16 +35,14 @@ public sealed partial class Kernel
     private readonly Agent _clusterAgent;
     private AppConfig _config = new();
 
-/// <summary>Router 与 Worker 各自的接口配置，默认跟随主模型。</summary>
     /// <summary>
     /// 当前真正生效的配置：选了混合 Agent 就用它把六个槽位全覆盖掉。
     /// 这是整个混合 Agent 的接入点 —— 只在这里换配置，Agent / Engine 主循环一行都不用改，
     /// 所以「六个模型共享上下文」是天然成立的（同一条会话历史，只是每步换了个模型）。
+    /// 主对话也用它：主对话本身就是 Router（收消息、判定、派活），没有第二套「Router 模型」。
+    /// 以前有，结果是把主模型架空 —— 界面显示一套，实际跑另一套。
     /// </summary>
     private AppConfig EffectiveCfg => _config.WithHybrid(EffectiveHybrid);
-    private AppConfig RouterCfg => EffectiveHybrid is { } h
-        ? _config.WithHybrid(h)
-        : _config.WithBinding(_config.Router);
     /// <summary>
     /// 当前生效的混合 Agent。全新安装（没选过、也没填过任何 Key）直接落到官方「默认」：
     /// 它对未登录设备也是可用的（5 个会话 × 每会话 10 条），省掉「先去设置里配一家」的门槛。
@@ -53,10 +51,9 @@ public sealed partial class Kernel
     {
         get
         {
-            var h = _config.ActiveHybridAgent;
-            if (h == null && _config.ActiveHybrid.Trim().Length == 0 && _config.ApiKey.Trim().Length == 0)
-                h = HybridDefaults.Default(_config.GatewayToken);
-            return h;
+            // 只认用户自己配的混合 Agent。内置「默认」已经下线：
+            // 那条走的是官方网关（花的是我们自己的钱），不该再被任何兜底逻辑自动捡起来。
+            return _config.ActiveHybridAgent;
         }
     }
     /// <summary>
@@ -64,12 +61,39 @@ public sealed partial class Kernel
     /// 用户不需要知道后端具体调了哪家模型，界面上只看得到「默认」。
     /// 用户自己配的混合 Agent 不受影响（那是他自己填的，该显示就显示）。
     /// </summary>
-    private bool HideModelTag => EffectiveHybrid is { } h && (h.BuiltIn || HybridDefaults.IsDefaultId(h.Id));
+    private bool HideModelTag => EffectiveHybrid is { } h
+        ? (h.BuiltIn || HybridDefaults.IsDefaultId(h.Id))
+        : _config.ApiKey.Trim().Length == 0;
 
     /// <summary>界面可见的模型标记：内置「默认」下永远是空串。</summary>
     private string ShownModelTag(Agent a) => HideModelTag ? "" : a.ModelTag;
 
-    private AppConfig WorkerCfg => _config.WithBinding(_config.Worker);
+    /// <summary>
+    /// Worker：同样继承混合 Agent 的地址/Key，只覆盖自己填的模型。
+    /// 以前这里漏了继承 —— 混合 Agent 生效但 Worker 没单独配时，Worker 会跑在旧的主接口上
+    /// （地址、Key 都是老的），这是「组合架构下 Worker 配错」的根源。
+    /// </summary>
+    private AppConfig WorkerCfg =>
+        HybridSlotCfg(EffectiveHybrid?.WorkerModel, EffectiveHybrid?.WorkerAdv)
+        ?? _config.WithBinding(_config.Worker, EffectiveCfg);
+
+    /// <summary>
+    /// 混合 Agent 自带的 Router / Worker 槽位：填了模型名就用它 —— 接口沿用这个档案的
+    /// （地址 / Key / 协议都跟着档案走），除非这个槽位在「高级选项」里单独指了别家。
+    /// 没填返回 null，回落顺序是：设置页的全局绑定 → 主模型。
+    /// </summary>
+    private AppConfig? HybridSlotCfg(string? model, HybridAgent.HybridSlotApi? adv)
+    {
+        if (string.IsNullOrWhiteSpace(model)) return null;
+        var b = new AppConfig.ModelBinding { UseMain = false, ApiModel = model.Trim() };
+        if (adv != null && adv.HasUrl)
+        {
+            b.ApiUrl = HybridAgent.SlotUrl(adv.Url, HybridAgent.TailChatOf);
+            if (!string.IsNullOrWhiteSpace(adv.Format)) b.ApiFormat = adv.Format.Trim();
+        }
+        if (adv != null && adv.HasKey) b.ApiKey = adv.Key.Trim();
+        return _config.WithBinding(b, EffectiveCfg);
+    }
     private string _dataDir = "";
     /// <summary>Session 数据库：每个会话一个独立文件 + 可查询索引，供 Router / Watchdog 后续使用。</summary>
     internal SessionStore Sessions { get; private set; } = null!;
@@ -106,9 +130,13 @@ public sealed partial class Kernel
     private readonly Dictionary<int, CancellationTokenSource> _agentCts = new();
     private readonly Dictionary<int, CancellationTokenSource> _clusterCts = new();
     private readonly Dictionary<int, ChatItem> _streamItems = new();
+    /// <summary>正文流式节流：会话 → 上次推帧的 TickCount64（每 40ms 合并一帧）。</summary>
+    private readonly Dictionary<int, long> _deltaEmitAt = new();
     private readonly Dictionary<int, ChatItem> _agentThinking = new();
     /// <summary>会话 id → 最近一次模型思考全文（正文气泡上折叠展示用，正文一出来就清掉）。</summary>
     private readonly Dictionary<int, string> _agentThoughts = new();
+    /// <summary>思考流式的推送节流：每 70ms 或每多 32 字推一次，避免每个 token 都重建一次气泡。</summary>
+    private readonly Dictionary<int, (long Ms, int Len)> _thinkPush = new();
     private readonly Dictionary<int, string> _clusterThoughts = new();
     private readonly Dictionary<int, ChatItem> _agentWorking = new();
     private readonly Dictionary<int, ChatItem> _clusterThinking = new();
@@ -119,6 +147,14 @@ public sealed partial class Kernel
     private Timer? _saveTimer;
     private Timer? _llmTimer;
     private MemoryStore? _memory;
+    /// <summary>文心助手通道（后台浏览器驱动百度文心，不用 Key）。懒启动，退出时一起收掉。</summary>
+    private WenxinBridge? _wenxin;
+    /// <summary>文件检查点（写入前留快照、可回退）；主 Agent 与集群 Agent 共用同一份。</summary>
+    private CheckpointStore? _checkpoints;
+    /// <summary>运行轨迹；两个 Agent 共用同一天的 jsonl，靠 sid 区分。</summary>
+    private TraceStore? _traces;
+    /// <summary>DeepSeek 官方账号（platform.deepseek.com）登录与余额。</summary>
+    private DeepSeekAccount? _ds;
 
     private static readonly string[] ClusterColors =
     {
@@ -165,14 +201,26 @@ public sealed partial class Kernel
         // 构造阶段界面还没连上，先存着，等 Boot 推完首屏再弹。
         if (_config.KeyUnreadable)
             _pendingNotice = "配置里的密钥无法解密（多半是从别的电脑复制的），请重新填写 API Key。";
-        // 内置「默认」Agent 的 Key 是服务器签发的匿名设备令牌：没配自己家的 Key 就补领一次，
-        // 不然首次发消息会因为没令牌被网关挡回 401。
-        if (_config.ApiKey.Trim().Length == 0) EnsureGatewayToken();
+        // 内置「默认」Agent 已下线：它走官方网关、花的是我们自己的钱。老配置里可能还存着它，
+        // 启动时直接清掉，回到「单模型模式」——用自己填的 Key，或者登录 DeepSeek 账号（免 Key）。
+        if (HybridDefaults.IsDefaultId(_config.ActiveHybrid))
+        {
+            _config.ActiveHybrid = "";
+            _config.Save();
+        }
         // 已登录的机器启动时对一次云端：上次可能是在另一台电脑上改的设置。
         // 延迟几秒再跑，别跟窗口初始化抢资源；只有全新安装才会自动应用，已有配置只提示。
         if (_config.GatewayLoggedIn)
             _ = Task.Run(async () => { await Task.Delay(4000).ConfigureAwait(false); AutoSyncOnLogin(); });
         _engine.ApplyConfig(EffectiveCfg);
+        // 豆包网关：上次开着就自动拉起本地端点（进程内监听，失败不阻塞启动）
+        if (_config.DoubaoGateway.Enabled)
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(1500).ConfigureAwait(false);
+                GatewayStartSilent(_config.DoubaoGateway);
+                await RefreshDoubaoAuthAsync().ConfigureAwait(false);
+            });
         try { ExtensionStore.PurgeBuiltins(_dataDir); } catch { }
         // 内置皮肤随程序分发，复制到 data\skins。首启用 ArkUI 那套（界面只有这一套浅色设计）。
         bool firstRun = !File.Exists(Path.Combine(_dataDir, "extensions.json"));
@@ -191,7 +239,36 @@ public sealed partial class Kernel
         _memory = new MemoryStore(_dataDir);
         _memory.Load();
         _agent.Memory = _memory;
-        _agent.ApplyConfig(RouterCfg);
+        // 写入前的快照 + 每步轨迹：都是旁路能力，出任何问题都不影响主流程
+        _checkpoints = new CheckpointStore(_dataDir);
+        _traces = new TraceStore(_dataDir);
+        // DeepSeek 账号：token 落在 config 里（DPAPI 加密），ApiClient 按哨兵 dsh: 取用。
+        // 先给 ApiClient 挂上取 token 的委托，否则登录后第一批请求会以为「没有 Key」。
+        _ds = new DeepSeekAccount(_dataDir, _config);
+        ApiClient.DshToken = () => _ds?.Token;
+        // 搜索 / 抓取也认这个 token：登录账号后这两条优先走 /tools/search、/tools/fetch，
+        // 失败再落回内置爬虫（WebCrawler 里自己回落）
+        DeepSeekTools.Token = () => _ds?.Token;
+        // 已登录过的机器：启动后静默刷一次余额（失败不打扰用户，界面显示上次的数）
+        if (_ds.SignedIn)
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(2500).ConfigureAwait(false);
+                try { await _ds!.RefreshAsync().ConfigureAwait(false); EmitDsAccount(); } catch { }
+            });
+        // 文心助手通道：只在真用到时才启动浏览器（懒启动），这里只造对象
+        _wenxin = new WenxinBridge
+        {
+            DataDir = _dataDir,
+            Log = m => { try { File.AppendAllText(Path.Combine(_dataDir, "agent.log"),
+                $"[{DateTime.Now:HH:mm:ss}] {m}\n"); } catch { } },
+            NeedUser = m => Emit(new { ev = "wenxinNeedUser", text = m }),
+        };
+        _agent.Wenxin = _wenxin;
+        _agent.LocalAgents = _config.LocalAgents;
+        _agent.Checkpoints = _checkpoints;
+        _agent.Traces = _traces;
+        _agent.ApplyConfig(EffectiveCfg);
         if (_config.UseOllama) _agent.Backend = "llm";
         _agent.MultimodalMain = EffectiveCfg.MultimodalMain;
         _agent.WebSearchEnabled = _config.WebSearch;
@@ -199,15 +276,26 @@ public sealed partial class Kernel
         _agentMd = LoadAgentMd();
         _agent.CustomPrompt = _agentMd;
         _agent.MessageAdded += OnAgentMessage;
+        // 引导被采纳时要立刻刷排队条：否则界面还挂着一条「待采纳」，其实早进历史了。
+        _agent.GuidanceInjected += (sid, _) => EmitPromptQueue(sid);
         _agent.DeltaAdded += OnAgentDelta;
         _agent.ToolStarted += OnAgentToolStarted;
         _agent.ReasoningAdded += OnAgentReasoning;
         _agent.ReasoningStreaming += OnAgentReasoningStreaming;
+        _agent.ToolPreparing += OnAgentToolPreparing;
         _agent.StatusNote += OnAgentStatusNote;
         _agent.ConfirmRequested += ConfirmCommandAsync;
         _agent.SkillUsed += OnSkillUsed;
         _agent.ContextCompacted += OnAgentCompacted;
         _agent.TodoChanged += OnAgentTodo;
+        _agent.DesignAdded += OnAgentDesign;
+        _agent.WorkflowBuilt += OnAgentWorkflowBuilt;
+        _agent.ActiveWorkflowId = sid =>
+        {
+            var w = ActiveWfId(sid);
+            return string.IsNullOrWhiteSpace(w) ? null : w;
+        };
+        _agent.WorkflowAction = (sid, wid, act) => Task.FromResult(RunWfAction(sid, wid, act));
         _agent.UsageChanged += OnAgentUsage;
 
         _skills = SkillStore.Load(_dataDir);
@@ -222,6 +310,10 @@ public sealed partial class Kernel
 
         _clusterAgent.DataDir = _dataDir;
         _clusterAgent.Memory = _memory;
+        _clusterAgent.Wenxin = _wenxin;
+        _clusterAgent.LocalAgents = _config.LocalAgents;
+        _clusterAgent.Checkpoints = _checkpoints;
+        _clusterAgent.Traces = _traces;
         _clusterAgent.ApplyConfig(EffectiveCfg);
         if (_config.UseOllama) _clusterAgent.Backend = "llm";
         _clusterAgent.MultimodalMain = EffectiveCfg.MultimodalMain;
@@ -244,7 +336,9 @@ public sealed partial class Kernel
         {
             try
             {
-                string hint = string.IsNullOrWhiteSpace(_config.BlenderPath) ? null : _config.BlenderPath;
+                string? hint = string.IsNullOrWhiteSpace(_config.BlenderPath)
+                    ? (BlenderHint() is { Length: > 0 } rh ? rh : null)
+                    : _config.BlenderPath;
                 string? found = BlenderConnector.Detect(hint);
                 if (!string.IsNullOrWhiteSpace(found))
                 {
@@ -310,6 +404,8 @@ public sealed partial class Kernel
             ["build"] = Updater.CurrentBuild,
             ["code"] = Updater.CurrentCode,
             ["display"] = Updater.CurrentDisplay,
+            // 预览版提示语（发版时在 Updater 里配）：非空则在设置页顶部常驻提醒
+            ["previewNotice"] = Updater.PreviewNotice,
             ["dataDir"] = _dataDir,
             ["os"] = Environment.OSVersion.VersionString,
             ["tab"] = _tab,
@@ -332,6 +428,8 @@ public sealed partial class Kernel
             ["pet"] = _config.PetEnabled,
             ["update"] = _pendingUpdate == null ? null : UpdateJson(_pendingUpdate),
         });
+        // 归档列表单独推一条，设置页打开归档区时用
+        EmitArchiveList();
 
         // 首屏推完才弹：构造阶段的 Toast 没人收
         if (_pendingNotice.Length > 0)
@@ -361,6 +459,9 @@ public sealed partial class Kernel
         try { _saveTimer?.Dispose(); } catch { }
         StopWatchdog();
         StopTriggerLoop();
+        // 后台浏览器是常驻进程，程序退出时一定要收掉，否则留一个看不见的 Edge 在跑
+        try { _wenxin?.Dispose(); } catch { }
+        _wenxin = null;
     }
 
     // 前后端协议
@@ -395,21 +496,85 @@ public sealed partial class Kernel
             case "boot": Boot(); break;
             case "tab": SetTab(GetInt(a, "tab", 0)); break;
 
-            case "newConv": NewConversation(GetInt(a, "kind", TabKind)); break;
+            case "newConv": NewConversation(GetInt(a, "kind", TabKind), GetStr(a, "mode") ?? "normal"); break;
+            case "setConvMode": SetConversationMode(GetInt(a, "sid", 0), GetStr(a, "mode") ?? "normal"); break;
+            // 设计稿面板：列表 / 用默认程序打开 / 删除某版
+            case "designList": Emit(DesignPayload(GetInt(a, "sid", 0))); break;
+            case "designOpen": OpenPath(GetStr(a, "path") ?? ""); break;
+            case "designDelete": DeleteDesign(GetStr(a, "id") ?? ""); break;
+
+            // PPT 画布：素材节点 / 页面节点 / 页面连线 → 导出 .pptx
+            case "pptList": EmitPptList(GetInt(a, "sid", _agentCur.Sid)); break;
+            case "pptNew": NewPpt(GetInt(a, "sid", _agentCur.Sid)); break;
+            case "pptGet": EmitPpt(GetInt(a, "sid", _agentCur.Sid), GetStr(a, "pid") ?? ""); break;
+            case "pptSave": SavePpt(GetInt(a, "sid", _agentCur.Sid), a); break;
+            case "pptDelete": DeletePpt(GetInt(a, "sid", _agentCur.Sid), GetStr(a, "pid") ?? ""); break;
+            case "pptUploadImage": UploadPptImage(GetStr(a, "name"), GetStr(a, "data")); break;
+            case "pptExport": ExportPpt(GetInt(a, "sid", _agentCur.Sid), GetStr(a, "pid") ?? ""); break;
+            case "pptStop": StopPptExport(); break;
+
+            // 视频工作流：节点画布那一套（列表/读取/保存/运行/停止/导出成片）
+            case "workflowList": EmitWorkflowList(GetInt(a, "sid", 0)); break;
+            case "workflowGet": EmitWorkflow(GetInt(a, "sid", 0), GetStr(a, "wid") ?? ""); break;
+            case "workflowSave": SaveWorkflow(GetInt(a, "sid", 0), a); break;
+            case "workflowDelete": DeleteWorkflow(GetInt(a, "sid", 0), GetStr(a, "wid") ?? ""); break;
+            case "workflowRun": RunWorkflow(GetInt(a, "sid", 0), GetStr(a, "wid") ?? "", GetStr(a, "node")); break;
+            case "workflowStop": StopWorkflow(); break;
+            case "workflowExport": ExportWorkflow(GetInt(a, "sid", 0), GetStr(a, "wid") ?? ""); break;
+            case "workflowUploadImage": UploadWorkflowImage(GetStr(a, "name"), GetStr(a, "data")); break;
+            case "workflowSetMedia": SetWorkflowMedia(GetInt(a, "sid", 0), GetStr(a, "wid") ?? "", GetStr(a, "node") ?? "", GetStr(a, "path") ?? ""); break;
+            // 运行时包：安装包之外单独下的 ffmpeg / Blender
+            case "runtimeInfo": EmitRuntime(); break;
+            case "runtimeSetDir": SetRuntimeDir(GetStr(a, "path") ?? ""); break;
+            case "runtimeInstall": InstallRuntime(GetStr(a, "path") ?? ""); break;
             case "selectConv": SelectConversation(GetInt(a, "kind", TabKind), GetInt(a, "sid", 0)); break;
             case "renameConv": RenameConversation(GetInt(a, "sid", 0), GetStr(a, "title") ?? ""); break;
             case "deleteConv": DeleteConversation(GetInt(a, "sid", 0)); break;
             case "pinConv": PinConversation(GetInt(a, "sid", 0), GetBool(a, "pinned")); break;
+            case "archiveConv": ArchiveConversation(GetInt(a, "sid", 0), GetBool(a, "archived")); break;
+            case "archiveList": EmitArchiveList(); break;
             case "moveConv": MoveConversation(GetInt(a, "sid", 0), GetInt(a, "dir", 0)); break;
             case "searchConv": SearchConversations(GetInt(a, "kind", TabKind), GetStr(a, "q") ?? ""); break;
 
             case "send": await SendAsync(GetInt(a, "kind", TabKind), GetStr(a, "text") ?? "",
                                          GetStr(a, "target") ?? "main").ConfigureAwait(false); break;
+            case "guide": GuideSession(a); break;
+            case "clearQueue": ClearPromptQueue(a); break;
+            case "queueRemove": RemoveQueuedItem(a); break;
+            case "queueGet": EmitPromptQueue(GetInt(a, "sid", _agentCur.Sid)); break;
             case "stop": StopRun(GetInt(a, "kind", TabKind)); break;
             case "resume": await ResumeAsync(GetInt(a, "kind", TabKind)).ConfigureAwait(false); break;
             case "regenerate": await RegenerateAsync(GetInt(a, "kind", TabKind)).ConfigureAwait(false); break;
             case "clear": ClearConversation(GetInt(a, "kind", TabKind)); break;
             case "deleteMsg": DeleteMessage(GetInt(a, "kind", TabKind), GetStr(a, "item") ?? ""); break;
+            // 消息卡上的「撤销这次写入」：把文件退回那次写入之前的快照
+            case "restoreCheckpoint": RestoreCheckpoint(GetInt(a, "sid", 0), GetInt(a, "seq", 0)); break;
+            // 文心通道撞上百度安全验证/要登录时，用户点「打开浏览器处理」：把后台那个窗口挪出来
+            case "wenxinReveal":
+            {
+                var b = _wenxin;
+                if (b == null) { Emit(new { ev = "toast", text = "文心通道没初始化", kind = "error" }); break; }
+                b.RevealWindow();
+                Emit(new { ev = "toast", text = "浏览器已挪到屏幕中间：在里面过一下验证或扫码登录，完成后回到这里重发", kind = "info" });
+                break;
+            }
+
+            // 本机 AI 程序（背后代理）：豆包 CLI / Claude Code / 自写脚本
+            case "localAiList": LocalAiList(); break;
+            case "localAiAdd": LocalAiAdd(a); break;
+            case "localAiRemove": LocalAiRemove(a); break;
+            case "localAiToggle": LocalAiToggle(a); break;
+            case "localAiTest": await LocalAiTestAsync(a).ConfigureAwait(false); break;
+            case "agentConfigScan": EmitScannedAgents(); break;
+            case "agentConfigImport": AgentConfigImport(a); break;
+
+            // 豆包网关：把本机豆包 CLI 包成 OpenAI 兼容的本地端点
+            case "doubaoGatewayStatus": await DoubaoGatewayStatusAsync().ConfigureAwait(false); break;
+            case "doubaoGatewayStart": await DoubaoGatewayStartAsync(a).ConfigureAwait(false); break;
+            case "doubaoGatewayStop": DoubaoGatewayStop(); break;
+            case "doubaoGatewayLogin": await DoubaoGatewayLoginAsync().ConfigureAwait(false); break;
+            case "doubaoGatewayModels": await DoubaoGatewayModelsAsync().ConfigureAwait(false); break;
+            case "doubaoGatewayUse": DoubaoGatewayUse(a); break;
 
             case "setMode": SetAgentMode(GetStr(a, "mode") ?? "work"); break;
             case "setFast": SetFast(GetBool(a, "on")); break;
@@ -418,8 +583,14 @@ public sealed partial class Kernel
             case "setReasoning": SetReasoningLevel(GetStr(a, "level") ?? "high"); break;
             case "setAutoCheck": SetAutoCheck(GetBool(a, "on")); break;
             case "attach": AttachFile(GetInt(a, "kind", TabKind), GetStr(a, "path") ?? ""); break;
+            case "uploadImage": UploadImage(GetStr(a, "name"), GetStr(a, "data"), GetInt(a, "kind", TabKind)); break;
             case "openPath": OpenPath(GetStr(a, "path") ?? ""); break;
             case "openUrl": OpenUrl(GetStr(a, "url") ?? ""); break;
+            case "workbuddyOpen": OpenWorkBuddy(); break;
+            // 关联豆包本体：检测安装 / 从本体缓存拉模型 / 打开客户端
+            case "doubaoInfo": EmitDoubaoInfo(); break;
+            case "doubaoModels": DoubaoModels(a); break;
+            case "doubaoOpen": OpenDoubao(); break;
 
             case "memoryGet": EmitMemory(); break;
             case "memorySave": SaveMemory(GetStr(a, "text") ?? ""); break;
@@ -480,6 +651,23 @@ public sealed partial class Kernel
             case "apiTest": await TestApiAsync(a).ConfigureAwait(false); break;
             // 一键绑定：走 OAuth 授权页拿 Key，直接落盘
             case "oauthBind": await OAuthBindAsync(a).ConfigureAwait(false); break;
+            // DeepSeek 官方账号（登录免 Key）：状态 / 登录 / 退出 / 一键切回主模型
+            case "dsAccount": EmitDsAccount(); break;
+            case "dsLogin": await DsLoginAsync().ConfigureAwait(false); break;
+            case "dsLogout": await DsLogoutAsync().ConfigureAwait(false); break;
+            case "dsUseMain": await DsUseMainAsync().ConfigureAwait(false); break;
+            // 运行轨迹：读当天的 jsonl（工具调用 / 模型调用 / 成败 / 耗时）
+            case "tracesGet": EmitTraces(a); break;
+            case "tracesOpen": OpenTraceDir(); break;
+            // 语音：静音开关 / 状态 / 直接念一段 / 录音转文字 / 打电话的一轮
+            case "voiceState": EmitVoice(); break;
+            case "voiceMute": VoiceMute(GetBool(a, "muted")); break;
+            case "voiceAuto": SetVoiceAuto(GetBool(a, "auto")); break;
+            case "voiceSpeak": await VoiceSpeakAsync(a).ConfigureAwait(false); break;
+            case "voiceAsr": await VoiceAsrAsync(a).ConfigureAwait(false); break;
+            case "voiceCallBegin": VoiceCallBegin(); break;
+            case "voiceCallTurn": await VoiceCallTurnAsync(a).ConfigureAwait(false); break;
+            case "voiceCallEnd": VoiceCallEnd(); break;
             case "saveAgentMd": SaveAgentMd(GetStr(a, "text") ?? ""); break;
             case "installOllama": await InstallOllamaAsync().ConfigureAwait(false); break;
             case "setToken": SaveToken(GetStr(a, "token") ?? ""); break;
@@ -586,8 +774,10 @@ public sealed partial class Kernel
     {
         ["sid"] = c.Sid,
         ["kind"] = c.Kind,
+        ["mode"] = c.Mode,
         ["title"] = c.Title,
         ["pinned"] = c.IsPinned,
+        ["archived"] = c.IsArchived,
         ["created"] = c.Created,
         ["count"] = c.Items.Count,
     };
@@ -596,8 +786,10 @@ public sealed partial class Kernel
     {
         var list = tab == 1 ? _clusterConvs : _agentConvs;
         var cur = tab == 1 ? _clusterCur : _agentCur;
-        var pinned = list.Where(c => c.IsPinned).Select(ConvJson);
-        var rest = list.Where(c => !c.IsPinned).Select(ConvJson);
+        // 归档的会话不进主列表（去设置 → 归档里找回）
+        var visible = list.Where(c => !c.IsArchived).ToList();
+        var pinned = visible.Where(c => c.IsPinned).Select(ConvJson);
+        var rest = visible.Where(c => !c.IsPinned).Select(ConvJson);
         return pinned.Concat(rest).Select(d => { d["current"] = (int)(d["sid"] ?? 0) == cur.Sid; return d; }).ToList();
     }
 
@@ -618,6 +810,8 @@ public sealed partial class Kernel
         ["opacity"] = it.ThinkingOpacity,
         ["image"] = ImageUrl(it.ImagePath),
         ["video"] = ImageUrl(it.VideoPath),
+        // 语音：路径换成本地虚拟主机的 URL，重启后照样能播
+        ["voice"] = it.VoiceParts?.Select(ImageUrl).Where(u => !string.IsNullOrWhiteSpace(u)).ToList() ?? new List<string?>(),
         ["attName"] = it.AttachmentName,
         ["attSize"] = it.AttachmentSize,
         ["speaker"] = it.Speaker,
@@ -627,7 +821,9 @@ public sealed partial class Kernel
         ["toolKind"] = it.ToolKind,
         ["thought"] = it.Thought,
         ["model"] = it.Model,
+        ["prep"] = it.Prep,
         ["workerSid"] = it.WorkerSid,
+        ["cpSeq"] = it.CheckpointSeq,
         ["accepted"] = it.Accepted,
     };
 
@@ -644,8 +840,17 @@ public sealed partial class Kernel
             {
                 string dir = Path.Combine(_dataDir, "uploads");
                 Directory.CreateDirectory(dir);
-                string dest = Path.Combine(dir, Path.GetFileName(full));
-                File.Copy(full, dest, true);
+                // 不同目录下的同名文件会互相覆盖：路径哈希做后缀。
+                // 已搬过且大小一致就不再拷 —— 素材可能是几百 MB 的视频，不能每次保存都重拷。
+                string stem = Path.GetFileNameWithoutExtension(full);
+                string ext = Path.GetExtension(full);
+                string tag = Convert.ToHexString(
+                    System.Security.Cryptography.SHA1.HashData(
+                        Encoding.UTF8.GetBytes(full.ToLowerInvariant())))[..8].ToLowerInvariant();
+                string dest = Path.Combine(dir, $"{stem}-{tag}{ext}");
+                var src = new FileInfo(full);
+                if (!File.Exists(dest) || new FileInfo(dest).Length != src.Length)
+                    File.Copy(full, dest, true);
                 full = dest;
             }
             string rel = full[root.Length..].Replace('\\', '/');
@@ -720,13 +925,20 @@ public sealed partial class Kernel
     {
         ["apiUrl"] = _config.ApiUrl,
         ["apiModel"] = _config.ApiModel,
-        // 真正在用的模型：全新安装没填 Key 时，生效的是内置「默认」Agent。
-        // 但内置「默认」不能露模型名 —— 只给名字「默认」，前端看到 modelHidden 就不再显示具体型号。
+        // 真正在用的模型：没有任何可用配置时不要再自称「本机默认」——
+        // 内置「默认」Agent 已下线，那个名字会让人以为还有个免费后端在顶着。
         ["effectiveModel"] = HideModelTag ? "" : (EffectiveHybrid is { } _eh ? _eh.ChatModel : _config.ApiModel),
-        ["effectiveName"] = EffectiveHybrid is { } _eh2 ? (HideModelTag ? "默认" : _eh2.Name) : "本机默认",
+        ["effectiveName"] = EffectiveHybrid is { } _eh2
+            ? (HideModelTag ? "默认" : _eh2.Name)
+            : (HideModelTag ? "未配置" : "本机默认"),
         ["modelHidden"] = HideModelTag,
         ["apiKey"] = _config.ApiKey,
         ["apiFormat"] = _config.ApiFormat,
+        ["extraBody"] = _config.ExtraBody,
+        // 本机 AI 程序（背后代理；不含密钥，程序路径本身不算机密）
+        ["localAgents"] = LocalAiJson(),
+        // 豆包网关（本机 CLI 包成的本地 OpenAI 端点）
+        ["doubaoGateway"] = DoubaoGatewayJson(),
         // 混合 Agent：列表（含内置「默认」）、当前选中、网关账号状态
         ["hybridAgents"] = HybridListJson(),
         ["activeHybrid"] = _config.ActiveHybrid,
@@ -747,6 +959,15 @@ public sealed partial class Kernel
         ["videoApiKey"] = _config.VideoApiKey,
         ["videoModel"] = _config.VideoModel,
         ["useFreeKey"] = _config.UseFreeKey,
+        // 语音：静音 / 流式朗读 / 识别的地址与音色（Key 不送明文，只给「有没有」）
+        ["voiceMuted"] = _config.VoiceMuted,
+        ["voiceAuto"] = _config.VoiceAuto,
+        ["voiceCall"] = _config.VoiceCall,
+        ["ttsApiUrl"] = _config.TtsApiUrl,
+        ["ttsModel"] = _config.TtsModel,
+        ["hasTtsKey"] = _config.TtsApiKey.Length > 0,
+        ["asrApiUrl"] = _config.AsrApiUrl,
+        ["hasAsrKey"] = _config.AsrApiKey.Length > 0,
         // 扩展：皮肤（CSS/变量/壁纸）与已装工具/皮肤清单
         ["skin"] = SkinPayload(),
         ["extTools"] = ExtToolsJson(),
@@ -761,22 +982,26 @@ public sealed partial class Kernel
         ["petEnabled"] = _config.PetEnabled,
         ["agentMd"] = ReadAgentMdFile(),
         ["blenderPath"] = _config.BlenderPath,
+        // WorkBuddy 关联：只回传发现到的客户端路径和版本，不碰它的账号/凭据
+        ["workbuddy"] = WorkBuddyJson(),
+        // 豆包本体关联：路径/版本/是否运行，只读，不碰登录凭据
+        ["doubao"] = DoubaoJson(),
         ["githubClientId"] = _config.GitHubClientId,
         // SuperAgent 的两个开关：入口自动路由 / 僵尸会话看门狗
         ["routerAuto"] = _config.RouterAuto,
         ["watchdogMinutes"] = _config.WatchdogMinutes,
-        // Router / Worker 各自的模型绑定（前端设置里三选一：跟随主模型 / 单独指定）
-        ["router"] = BindingJson(_config.Router),
+        // Worker 的模型绑定（设置里二选一：跟随主模型 / 单独指定）。
+        // Router 不单列：主对话就是 Router，用的就是主模型。
         ["worker"] = BindingJson(_config.Worker),
         // Worker 名单（设置里可增删；Router 按角色复用它）
         ["workers"] = SeatsJson(),
-        // 常驻 Router 的运行状态（主会话就是 Router，sid 即主会话 id）
+        // 常驻 Router 的运行状态（Router 就是主会话本身，sid 即主会话 id，模型即主模型）
         ["routerLive"] = new
         {
             sid = _agentCur?.Sid ?? 0,
             persistent = true,
             workers = SeatsJson().Count,
-            model = HideModelTag ? "默认" : RouterCfg.ApiModel,
+            model = HideModelTag ? "默认" : EffectiveCfg.ApiModel,
             workerModel = HideModelTag ? "默认" : WorkerCfg.ApiModel,
         },
         ["connectors"] = ConnectorsJson(),
@@ -813,6 +1038,8 @@ public sealed partial class Kernel
             .Select(p => new { id = p.Id, name = p.Name, apiUrl = p.ApiUrl, format = p.Format, quota = p.Quota })
             .ToList(),
         ["oauthExplain"] = OAuthExplain,
+        // DeepSeek 官方账号：设置页的账号卡片靠它渲染（不含 token 本身）
+        ["dsAccount"] = _ds?.StateJson(),
         // 已保存过配置的供应商（只告诉界面「哪些有档、什么时候存的、模型是什么」，
         // 不含 Key —— 恢复由内核直接落盘，其它供应商的 Key 不必流到前端）。
         ["apiProfiles"] = _config.ApiProfiles

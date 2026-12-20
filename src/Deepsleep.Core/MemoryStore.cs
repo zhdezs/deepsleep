@@ -103,7 +103,7 @@ public sealed class MemoryStore
     {
         try
         {
-            File.WriteAllText(_path, JsonSerializer.Serialize(_entries, new JsonSerializerOptions { WriteIndented = true }));
+            AtomicFile.WriteAllText(_path, JsonSerializer.Serialize(_entries, new JsonSerializerOptions { WriteIndented = true }));
         }
         catch
         {

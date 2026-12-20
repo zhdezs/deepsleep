@@ -147,7 +147,16 @@ public sealed partial class Kernel
                 Emit(new { ev = "updateStatus", text = "正在更新到用户目录（无需管理员权限）…", done = false });
             }
             Updater.ApplyAndRestart(installer, installDir, exePath);
-            Emit(new { ev = "restarting" });
+            if (Platform.IsAndroid)
+            {
+                // 安卓是系统安装器接管：本进程不能自己退（退了 WebView 一黑，用户以为崩了），
+                // 装完由系统替换 APK，下次打开就是新版。
+                Emit(new { ev = "updateStatus", text = "已交给系统安装器，按提示点「更新」即可；装完再打开就是新版本。", done = true });
+            }
+            else
+            {
+                Emit(new { ev = "restarting" });
+            }
         }
         catch (OperationCanceledException)
         {
@@ -185,7 +194,7 @@ public sealed partial class Kernel
                     _config.OllamaUrl = found;
                     _config.Save();
                     _engine.ApplyConfig(EffectiveCfg);
-                    _agent.ApplyConfig(RouterCfg);
+                    _agent.ApplyConfig(EffectiveCfg);
                     _clusterAgent.ApplyConfig(EffectiveCfg);
                     _llmOnline = await _engine.PingLlmAsync().ConfigureAwait(false);
                 }

@@ -1,114 +1,12 @@
-/* deepsleep · 界面基础样式 · OpenHarmony · ArkUI 清悦 v1.0.0
-   这是内置默认、也是唯一一套界面样式（深色模式已移除，不再有切换）。
-   想要别的配色：直接改下面的 CSS 变量，或装第三方 .dslp 皮肤叠加。 */
+/* deepsleep · 界面主题层（已并入 style.css）
+   --------------------------------------------------------------------------
+   以前这里是一整套 OpenHarmony 风格样式，用 `body .xxx` 前缀硬压在 style.css
+   （macOS 风格）之上 —— 同一个 class 被两套体系各定义一遍，改一处要改两个文件，
+   优先级还靠 body 前缀硬抢。
 
-/* Original OpenHarmony / ArkUI inspired skin. All rules are scoped. */
-body {
- --bg:#f1f3f5; --panel:#ffffff; --side:#f7f8fa;
- --text:#18212f; --muted:#536174; --border:#d3dae4;
- --bubble:#ffffff; --self:#0b55cc; --self-text:#ffffff;
- --input:#ffffff; --hover:#e7edf5; --sel:#e2edff; --card:#ffffff;
- --code:#eef1f6; --shadow:0 12px 40px rgba(28,46,75,.12);
- --chipbg:#eaf0f6; --chipon:#dceaff; --ring:rgba(11,85,204,.22);
- --radius:20px; --blue:#0b55cc;
- color-scheme:light; color:var(--text); background:var(--bg);
- font-family:'HarmonyOS Sans SC','HarmonyOS Sans','Microsoft YaHei UI','Segoe UI',sans-serif;
-}
-body::before, body::after {content:none!important; animation:none!important;}
-body #topbar {background:#fff; border-color:#e1e6ed; box-shadow:0 1px 5px rgba(28,46,75,.03); backdrop-filter:none;}
-body #sidebar {background:var(--side); border-color:#e1e6ed; backdrop-filter:none;}
-body .conv {border-radius:15px; padding:10px 12px; margin-bottom:5px; color:var(--text); transition:background-color .18s ease;}
-body .conv:hover {background:#e7edf5;}
-body .conv.on {background:#e2edff; color:#174b9c; box-shadow:inset 3px 0 0 #0b55cc;}
-body .conv .p {color:#536174; opacity:1;}
-body .side-top input {border-radius:18px; background:#eaf0f6; color:#18212f;}
-body .seg {border-radius:20px; background:#edf1f6; border-color:transparent; padding:3px;}
-body .seg button {border-radius:18px; color:#3e4d62; opacity:1;}
-body .seg button.on {background:#fff; color:#0b55cc; opacity:1; box-shadow:0 2px 7px rgba(28,46,75,.09);}
-body .pill, body .btn.primary {background:#0b55cc; color:#fff; border-color:transparent; border-radius:999px; box-shadow:none;}
-body .pill:hover, body .btn.primary:hover {background:#0647b1; color:#fff; filter:none;}
-body .chip-btn {border-radius:999px; color:#34445a; background:#eaf0f6; opacity:1;}
-body .chip-btn:hover {background:#dfe8f4;}
-body .row {animation:oh-card-in .22s cubic-bezier(.2,.7,.2,1) both;}
-body .bubble {background:#fff; color:#18212f; border:1px solid #e0e6ee; border-radius:20px; padding:12px 16px; box-shadow:0 3px 12px rgba(28,46,75,.045); line-height:1.65; transition:box-shadow .18s ease; animation:none;}
-body .bubble:hover {box-shadow:0 4px 15px rgba(28,46,75,.07); transform:none;}
-body .row:not(.self) .bubble {border-bottom-left-radius:8px;}
-body .row.self .bubble {background:#0b55cc; color:#fff; border-color:#0b55cc; border-radius:20px 20px 8px 20px; box-shadow:0 4px 12px rgba(11,85,204,.14);}
-body .bubble .who {color:#536174; opacity:1;}
-body .row.self .bubble .who {color:#fff; opacity:1;}
-body .bubble a {color:#084ebd; text-decoration:underline; text-underline-offset:3px;}
-body .row.self .bubble a {color:#fff;}
-body .bubble.tool {background:#f7f9fc; color:#27394f; border:1px solid #cdd9e8; border-left:3px solid #0b55cc; animation:none;}
-body .bubble.tool::before, body .bubble.tool::after {content:none; animation:none;}
-body .bubble.thinking {background:#eef4ff; color:#25436d; border-color:#c5d7f3; animation:oh-thinking 1.8s ease-in-out infinite;}
-body .avatar {background:#e2edff; color:#174b9c; border-radius:10px; box-shadow:none; animation:none;}
-body .row.self .avatar {background:#0b55cc; color:#fff;}
-body .bubble code {background:#edf1f6; color:#283a53; border-radius:6px;}
-body .bubble pre {background:#eef1f6; color:#18212f; border:1px solid #d3dae4; border-radius:14px;}
-body .bubble pre code {background:transparent; color:inherit;}
-body .row.self .bubble code, body .row.self .bubble pre {background:#07439f; color:#fff; border-color:#4380d5;}
-body .row.self .bubble pre code {background:transparent;}
-body .bubble blockquote {border-left:3px solid #7ba6eb; color:#465870;}
-body .row.self .bubble blockquote {border-color:#a7c7ff; color:#fff;}
-body .composer {background:transparent; box-shadow:none; border-color:transparent; animation:none;}
-body .composer:focus-within {box-shadow:none;}
-body .compose-box {background:#fff; border:1px solid #cbd5e2; border-radius:24px; box-shadow:0 6px 24px rgba(28,46,75,.07); padding:12px 14px 10px;}
-body .compose-box:focus-within {border-color:#0b55cc; box-shadow:0 0 0 3px rgba(11,85,204,.14),0 6px 24px rgba(28,46,75,.07);}
-body #input {color:#18212f;}
-body input::placeholder, body textarea::placeholder {color:#536174; opacity:1;}
-body .mode-pill select {background-color:#edf3fc; color:#174b9c; border:1px solid #afc7eb; border-radius:999px;}
-body .model-pill {color:#465870; background:#f0f3f7; border-radius:999px;}
-body .model-pill .dot {background:#0b55cc;}
-body .send-circle {background:#0b55cc; color:#fff; width:34px; height:34px; box-shadow:none;}
-body .send-circle:hover {background:#0647b1; filter:none;}
-body .send-circle.stop {background:#b3261e; color:#fff;}
-body .send-circle.resume {background:#176b3b; color:#fff;}
-body .plus-menu, body .popover, body .modal {background:#fff; color:#18212f; border:1px solid #d3dae4; border-radius:24px; box-shadow:0 18px 54px rgba(28,46,75,.16);}
-body .plus-menu {padding:8px; border-radius:20px;}
-body .plus-menu .menu-item {color:#18212f; border-radius:12px;}
-body .plus-menu .menu-item:hover {background:#e7edf5;}
-body .plus-menu .menu-item:has(input:checked) {color:#0b55cc; background:#edf3ff;}
-body .btn {border-radius:999px; background:#edf1f6; color:#29394f; border-color:transparent;}
-body .btn:hover {background:#dfe8f4;}
-body .btn.danger {background:#fff0ee; color:#a8211a;}
-body .modal .foot {border-color:#e1e6ed; background:#f8f9fb;}
-body .modal input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), body .modal textarea, body .modal select, body .pop-search {background:#f1f4f8; color:#18212f; border:1px solid #bdc9d9; border-radius:12px;}
-body input[type=checkbox], body input[type=radio], body input[type=range] {accent-color:#0b55cc;}
-body select option {background:#fff; color:#18212f;}
-body .toolcard {background:#f8faff; color:#27394f; border:1px solid #cdd9e8; border-radius:16px; box-shadow:none;}
-body .toolcard.runcard > .tbody {max-height:none; overflow:visible;}
-body details.runwrap {color:#344c6c;}
-body .acts button, body .pop-x {color:#536174;}
-body .acts button:hover, body .pop-x:hover {background:#e7edf5; color:#18212f;}
-body #statusLine, body #toolBar {color:#536174;}
-body button {transition:background-color .18s ease,box-shadow .18s ease,transform .14s ease;}
-body button:hover {transform:none;}
-body button:active {transform:scale(.98);}
-body button:focus-visible, body input:focus-visible, body select:focus-visible, body textarea:focus-visible, body summary:focus-visible {outline:2px solid #0b55cc; outline-offset:3px;}
-body button:disabled {opacity:1; color:#5d6878; background:#e6eaf0; box-shadow:none; cursor:default;}
-body .row.self .bubble ::selection {background:#dceaff; color:#18212f;}
-body ::selection {background:#c9ddff; color:#18212f;}
-body ::-webkit-scrollbar {width:7px; height:7px;}
-body ::-webkit-scrollbar-thumb {background:#b5c0cf; border-radius:999px;}
-body ::-webkit-scrollbar-thumb:hover {background:#7e8da3;}
-@keyframes oh-card-in {from {opacity:0; transform:translateY(5px);} to {opacity:1; transform:none;}}
-@keyframes oh-thinking {0%,100% {box-shadow:0 0 0 0 rgba(11,85,204,0);} 50% {box-shadow:0 0 0 3px rgba(11,85,204,.09);}}
-@media (prefers-reduced-motion:reduce) {
- body *, body *::before, body *::after {animation:none!important; transition:none!important; scroll-behavior:auto!important;}
-}
+   UI 重构后，设计令牌与全部组件样式统一收在 style.css 的 :root 与组件段里，
+   本文件不再输出任何规则。保留文件是为了兼容旧安装包与第三方引用
+   （index.html 仍在加载它），可以安全删除加载引用。
 
-/* Dynamic settings and actual composer ID. */
-body #composer {background:var(--bg); border-top:0; backdrop-filter:none;}
-body .btn.pri {background:#0b55cc; color:#fff; border-color:transparent;}
-body .btn.pri:hover {background:#0647b1;}
-body .set-tabs {background:#fff; border-color:#e1e6ed; backdrop-filter:none;}
-body .set-tabs button {background:#edf1f6; color:#43536a; border-color:transparent; border-radius:999px;}
-body .set-tabs button.on {background:#0b55cc; color:#fff; border-color:#0b55cc;}
-body .menu {background:#fff; color:#18212f; border:1px solid #d3dae4; border-radius:18px; padding:7px;}
-body .menu button {border-radius:11px;}
-body .toast {background:#fff; color:#18212f; border-radius:18px;}
-body .toast.error {background:#fff3f1; color:#a8211a; border-color:#ca7b75;}
-body .hint, body .field label {color:#536174; opacity:1;}
-body .icon {color:#34445a; opacity:1;}
-body .icon.off {color:#647186; opacity:1; background:#edf1f6;}
-
+   想换配色：改 style.css 顶部 :root 的令牌，或装第三方 .dslp 皮肤
+   （皮肤通过 body.skin-on 覆盖变量，优先级 0,1,1 高于 :root 的 0,1,0）。 */

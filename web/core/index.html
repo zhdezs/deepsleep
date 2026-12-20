@@ -42,6 +42,8 @@
       <button id="btnBottom" class="fab hidden" title="回到底部">↓</button>
 
       <div id="composer">
+        <!-- 排队条：AI 工作中发来的消息 / 引导先在这儿排队，轮到它时消失、作为你的消息进对话区 -->
+        <div id="queueBar" class="queue-bar hidden"></div>
         <div class="compose-row">
           <button id="btnAttach" class="icon" title="上传文件"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 20h14"/></svg></button>
           <button id="btnTpl" class="icon" title="快捷指令"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7l4 5-4 5M12 17h7"/></svg></button>

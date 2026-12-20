@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +18,32 @@ public sealed partial class Kernel
     }
 
     // 会话状态
+
+    /// <summary>忙碌时用户发来的消息：每会话一条队列，当前轮结束后依次自动发送。
+    /// 每条带 id，界面才能在排队条上单条「复制 / 删除」。</summary>
+    private sealed class QueueItem { public int Id; public string Text = ""; }
+    private readonly Dictionary<int, List<QueueItem>> _promptQueue = new();
+    private readonly object _queueGate = new();
+    private int _queueSeq;
+
+    /// <summary>拿（必要时建）某一会话的排队列表。调用方必须持有 _queueGate。</summary>
+    private List<QueueItem> QueueListLocked(int sid)
+    {
+        if (!_promptQueue.TryGetValue(sid, out var list))
+        {
+            list = new List<QueueItem>();
+            _promptQueue[sid] = list;
+        }
+        return list;
+    }
+
+    private bool HasQueued(int sid)
+    {
+        lock (_queueGate)
+            return _promptQueue.TryGetValue(sid, out var list) && list.Count > 0;
+    }
+    /// <summary>防止一轮结束时的队列排空递归重入（同一会话只允许一个排空循环）。</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<int, byte> _draining = new();
 
     private RunState GetAgentState(int sid)
         => _agentStates.TryGetValue(sid, out var s) ? s : RunState.Idle;
@@ -40,6 +67,19 @@ public sealed partial class Kernel
         // 「刚才卡了一下、已经自己接上了」这件事得让人看得见。
         if (_agentNote.Length > 0)
             Emit(new { ev = "toast", text = _agentNote });
+        // 「服务器繁忙自动重试」这种过程信息，直接写进那个「思考中」的气泡里：
+        // 用户盯着的地方才有反馈，重试 3/5 和干等 20 秒是完全不同的体感。
+        if (_agentNote.StartsWith("服务器繁忙", StringComparison.Ordinal))
+        {
+            lock (_gate)
+            {
+                if (_agentThinking.TryGetValue(sid, out var th))
+                {
+                    th.Text = _agentNote;
+                    Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = th.Id, text = th.Text });
+                }
+            }
+        }
     }
 
     private string AgentBusy(int sid) => GetAgentState(sid) switch
@@ -51,8 +91,8 @@ public sealed partial class Kernel
 
     private string AgentStatusText()
     {
-        // 内置「默认」下不报模型名（状态栏也是界面的一部分）
-        string backend = HideModelTag ? "默认（内置融合 Agent）" : _agent.Backend switch
+        // 内置「默认」已下线：还走到这里只可能是「什么都没配」，如实说，别假装有个免费后端
+        string backend = HideModelTag ? "未配置（去设置绑供应商，或登录 DeepSeek 账号）" : _agent.Backend switch
         {
             "api" => $"外部 API（{_config.ApiModel}）",
             "llm" => $"本地 Ollama（{_config.OllamaModel}）",
@@ -107,9 +147,21 @@ public sealed partial class Kernel
 
     private void SetAgentMode(string mode)
     {
-        _agent.RunMode = mode is "chat" or "boom" ? mode : "work";
+        // plan = 能看不能改（只读规划）；chat = 连本机都不碰；work = 逐次确认；boom = 全自动
+        _agent.RunMode = mode is "plan" or "chat" or "boom" ? mode : "work";
         Emit(new { ev = "mode", mode = _agent.RunMode });
         EmitStatus(0);
+    }
+
+    /// <summary>界面上点「撤销这次写入」：把文件退回那次写入之前的快照，结果作为一条系统提示落进对话。</summary>
+    private void RestoreCheckpoint(int sid, int seq)
+    {
+        if (sid <= 0) sid = _agentCur.Sid;
+        if (_checkpoints == null) { AddAgentSys(sid, "检查点没有启用，撤不了。"); return; }
+        string msg = _checkpoints.Restore(sid, seq);
+        if (_clusterConvs.Any(c => c.Sid == sid)) AddClusterSys(sid, msg);
+        else AddAgentSys(sid, msg);
+        Toast(msg, "info");
     }
 
     private void SetFast(bool on)
@@ -167,6 +219,7 @@ public sealed partial class Kernel
                 RemoveRaw(conv, streamedItem);
             }
             _streamItems.Remove(sid);
+            _deltaEmitAt.Remove(sid);
             if (m.Role == "tool") RemoveAgentWorking(sid);
 
             bool isUser = m.Role == "user";
@@ -226,6 +279,8 @@ public sealed partial class Kernel
                 ToolSummary = isToolCard ? ToolCardSummary(m.Meta, m.Content) : "",
                 ToolDetail = isToolCard ? (string.IsNullOrWhiteSpace(m.Detail) ? m.Content : m.Detail) : "",
                 ToolKind = isToolCard ? ToolKindOf(m.Meta) : "",
+                // 写入卡带上检查点号：前端据此给一个「撤销这次写入」的按钮
+                CheckpointSeq = isToolCard ? ParseCheckpointSeq(m.Content) : 0,
                 Thought = thought,
                 Text = isToolCard ? m.Content
                     : isVisionResult ? visionText
@@ -258,6 +313,10 @@ public sealed partial class Kernel
     /// <summary>真·流式输出：增量文本实时追加到 AI 气泡（同一 id 反复下发全量文本，前端直接替换）。</summary>
     private void OnAgentDelta(int sid, string delta)
     {
+        // 流式朗读：正文一边流出来一边按句合成。静音 / 没配语音时它在内部直接返回，
+        // 一个请求都不会发 —— 这里不用再判一遍。
+        Voice.Feed(sid, delta);
+
         lock (_gate)
         {
             var conv = _agentConvs.FirstOrDefault(c => c.Sid == sid);
@@ -269,38 +328,65 @@ public sealed partial class Kernel
             }
             if (!_streamItems.TryGetValue(sid, out var item) || !conv.Items.Contains(item))
             {
-                item = new ChatItem
+                // 「思考中」占位就地升级成正文气泡，而不是删掉再新建：
+                // 删+建要连发两条事件，前端会闪一下空白 —— 用户看到的就是「思考中根本看不见」。
+                if (_agentThinking.TryGetValue(sid, out var placeholder) && conv.Items.Contains(placeholder))
                 {
-                    IsSelf = false,
-                    CanAccept = false,
-                    Text = "",
-                    Thought = _agentThoughts.TryGetValue(sid, out var pendingStreamThought) ? pendingStreamThought : "",
-                    Meta = "AI",
-                    AvatarText = "AI",
-                    SelfAvatarText = "你",
-                    AvatarColor = "#4A90D9",
-                    Model = ShownModelTag(_agent),
-                    SessionId = sid,
-                    TimeStr = Now(),
-                    ShowTime = ShouldShowTime(),
-                };
-                _streamItems[sid] = item;
-                conv.Items.Add(item);
-                Emit(new { ev = "add", kind = 0, conv = sid, item = ItemJson(item) });
+                    _agentThinking.Remove(sid);
+                    placeholder.Thinking = false;
+                    placeholder.Text = "";
+                    placeholder.Prep = 0;
+                    placeholder.ShowTime = ShouldShowTime();
+                    placeholder.Model = ShownModelTag(_agent);
+                    item = placeholder;
+                    _streamItems[sid] = item;
+                    Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = item.Id,
+                               thinking = false, text = "", prep = 0, model = item.Model });
+                }
+                else
+                {
+                    item = new ChatItem
+                    {
+                        IsSelf = false,
+                        CanAccept = false,
+                        Text = "",
+                        Thought = _agentThoughts.TryGetValue(sid, out var pendingStreamThought) ? pendingStreamThought : "",
+                        Meta = "AI",
+                        AvatarText = "AI",
+                        SelfAvatarText = "你",
+                        AvatarColor = "#4A90D9",
+                        Model = ShownModelTag(_agent),
+                        SessionId = sid,
+                        TimeStr = Now(),
+                        ShowTime = ShouldShowTime(),
+                    };
+                    _streamItems[sid] = item;
+                    conv.Items.Add(item);
+                    Emit(new { ev = "add", kind = 0, conv = sid, item = ItemJson(item) });
+                }
             }
             item.Text += delta;
-            Emit(new { ev = "delta", kind = 0, conv = sid, id = item.Id, text = item.Text });
+            // 每个 token 都推一次事件会把 WebView 的消息通道和前端渲染压垮（长回答尤其明显）。
+            // 正文按 40ms 合并一帧；最后一帧由 PatchStreamModel 的收尾事件补齐，不会漏字。
+            long now = Environment.TickCount64;
+            if (!_deltaEmitAt.TryGetValue(sid, out long last) || now - last >= 40)
+            {
+                _deltaEmitAt[sid] = now;
+                Emit(new { ev = "delta", kind = 0, conv = sid, id = item.Id, text = item.Text });
+            }
         }
     }
 
-    /// <summary>流式气泡是边收边建的，落盘前把模型名补齐，否则「谁答的」只出现在非流式回答上。</summary>
+    /// <summary>流式气泡是边收边建的，落盘前把模型名补齐，并补发一帧完整文本作为「收尾」。
+    /// 正文增量按 40ms 节流，最后几十毫秒可能还没推出去；这一帧带 done 标记，
+    /// 前端收到后才跑完整 Markdown 排版，所以既不会漏字，也不会全程重排。</summary>
     private void PatchStreamModel(int sid)
     {
         if (!_streamItems.TryGetValue(sid, out var it)) return;
+        _deltaEmitAt.Remove(sid);
         string tag = ShownModelTag(_agent);
-        if (string.IsNullOrWhiteSpace(tag) || it.Model == tag) return;
-        it.Model = tag;
-        Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = it.Id, model = tag });
+        if (!string.IsNullOrWhiteSpace(tag)) it.Model = tag;
+        Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = it.Id, text = it.Text, model = it.Model, done = true });
     }
 
     /// <summary>工具开始执行时，在用户提问下方显示「正在…」状态气泡。</summary>
@@ -311,6 +397,16 @@ public sealed partial class Kernel
             var conv = _agentConvs.FirstOrDefault(c => c.Sid == sid);
             if (conv == null) return;
             RemoveAgentWorking(sid);
+            // 决策轮流式出来的引导语（「我先读一下这个文件」）已经落在气泡里了，
+            // 这里断开映射：工具结果和最终回答另起一个气泡，别把两段拼成一段。
+            // 顺手把「工具调用准备中…」清掉：参数已经齐了，再留着就是过期信息。
+            if (_streamItems.TryGetValue(sid, out var prepDone) && prepDone.Prep > 0)
+            {
+                prepDone.Prep = 0;
+                Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = prepDone.Id, prep = 0 });
+            }
+            _streamItems.Remove(sid);
+            _deltaEmitAt.Remove(sid);
             // 任务清单一瞬间就跑完，面板自己会动；再闪一下「正在更新任务清单」只是噪音
             if (tool == Agent.ToolTodo) return;
             // 「深度研究·正在搜索 2/4」这类带进度的工具名：直接把进度文字当状态显示
@@ -368,6 +464,14 @@ public sealed partial class Kernel
         Agent.ToolFetch or Agent.ToolReadFile or Agent.ToolOpenFile or Agent.ToolKnowledge => "read",
         _ => "other",
     };
+
+    /// <summary>从写入结果里抠出检查点号（「…（检查点 #12，写坏了可以…）」）。没有就返回 0。</summary>
+    internal static int ParseCheckpointSeq(string? result)
+    {
+        if (string.IsNullOrEmpty(result)) return 0;
+        var m = Regex.Match(result, @"检查点\s*#(\d+)");
+        return m.Success && int.TryParse(m.Groups[1].Value, out int n) ? n : 0;
+    }
 
     internal static string ToolCardSummary(string tool, string result)
     {
@@ -482,6 +586,50 @@ public sealed partial class Kernel
         });
     }
 
+    /// <summary>删除某一版设计稿（连 HTML/PNG 一起删；清单里同时移除）。</summary>
+    private void DeleteDesign(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+        var list = DesignStore.Load(_dataDir);
+        var rec = list.FirstOrDefault(r => r.Id == id);
+        if (rec == null) return;
+        list.Remove(rec);
+        DesignStore.Save(_dataDir, list);
+        try { if (File.Exists(rec.HtmlPath)) File.Delete(rec.HtmlPath); } catch { }
+        try { if (File.Exists(rec.PngPath)) File.Delete(rec.PngPath); } catch { }
+        Emit(DesignPayload(rec.Sid));
+    }
+
+    /// <summary>设计稿产出了新版本：推一条事件，界面把缩略图插进设计稿面板。</summary>
+    private void OnAgentDesign(int sid, DesignRecord r)
+    {
+        if (_agentConvs.All(c => c.Sid != sid)) return;
+        Emit(new { ev = "design", conv = sid, item = DesignJson(r) });
+    }
+
+    private Dictionary<string, object?> DesignJson(DesignRecord r) => new()
+    {
+        ["id"] = r.Id,
+        ["name"] = r.Name,
+        ["slug"] = r.Slug,
+        ["version"] = r.Version,
+        ["png"] = ImageUrl(r.PngPath),
+        ["html"] = r.HtmlPath,
+        ["path"] = r.PngPath,
+        ["w"] = r.Width,
+        ["h"] = r.Height,
+        ["note"] = r.Note,
+        ["created"] = r.Created,
+    };
+
+    /// <summary>某个会话的设计稿清单（切会话/打开面板时下发）。</summary>
+    private object DesignPayload(int sid) => new
+    {
+        ev = "designs",
+        conv = sid,
+        items = DesignStore.OfSession(_dataDir, sid).Select(DesignJson).ToList(),
+    };
+
     /// <summary>某个会话当前的任务清单（切会话时一并下发，面板才跟着换而不是停在上一轮）。</summary>
     private object? TodoPayload(int sid)
     {
@@ -511,7 +659,7 @@ public sealed partial class Kernel
         Emit(new { ev = "add", kind = 0, conv = sid, item = ItemJson(item) });
     }
 
-    private void AddAgentThinking(int sid)
+    private void AddAgentThinking(int sid, string? text = null)
     {
         var conv = _agentConvs.FirstOrDefault(c => c.Sid == sid);
         if (conv == null) return;
@@ -522,7 +670,7 @@ public sealed partial class Kernel
             IsSelf = false,
             Thinking = true,
             CanAccept = false,
-            Text = "思考中",
+            Text = string.IsNullOrWhiteSpace(text) ? "思考中" : text,
             Meta = "AI",
             AvatarText = "AI",
             SelfAvatarText = "你",
@@ -543,6 +691,36 @@ public sealed partial class Kernel
         var conv = _agentConvs.FirstOrDefault(c => c.Sid == sid);
         if (conv != null && conv.Items.Contains(item)) RemoveRaw(conv, item);
         _agentThinking.Remove(sid);
+    }
+
+    /// <summary>
+    /// 工具调用的参数还在往外吐（文本 JSON 协议）：把「工具调用准备中…… N 字」实时显示出来。
+    /// 这一段原本是彻底静默的 —— 界面上看起来就是卡住不动，用户只能干等。
+    /// </summary>
+    private void OnAgentToolPreparing(int sid, int chars)
+    {
+        lock (_gate)
+        {
+            var conv = _agentConvs.FirstOrDefault(c => c.Sid == sid);
+            if (conv == null) return;
+            string label = "工具调用准备中…… " + chars + " 字";
+            // 已经有正文气泡（模型先说了「我来读一下…」）：进度挂在气泡里，不动正文
+            if (_streamItems.TryGetValue(sid, out var it) && conv.Items.Contains(it))
+            {
+                it.Prep = chars;
+                Emit(new { ev = "prep", kind = 0, conv = sid, id = it.Id, chars });
+                return;
+            }
+            // 还没开始说话：直接写在「思考中」那个气泡里
+            if (_agentThinking.TryGetValue(sid, out var th) && conv.Items.Contains(th))
+            {
+                th.Text = label;
+                th.Prep = chars;
+                Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = th.Id, text = label, prep = chars });
+                return;
+            }
+            AddAgentThinking(sid, label);
+        }
     }
 
     /// <summary>模型吐出思考 / 推理内容（reasoning_content / Responses 的 reasoning 条目）。</summary>
@@ -592,10 +770,22 @@ public sealed partial class Kernel
 
             if (!_streamItems.TryGetValue(sid, out var item) || !conv.Items.Contains(item))
             {
-                if (_agentThinking.TryGetValue(sid, out var th) && conv.Items.Contains(th))
+                // 同上：思考内容一到，就把「思考中」那个气泡原地变成思考框，
+                // 不删不加，界面上是同一个气泡往下滚，不会出现空档。
+                if (_agentThinking.TryGetValue(sid, out var ph) && conv.Items.Contains(ph))
                 {
-                    RemoveRaw(conv, th);
                     _agentThinking.Remove(sid);
+                    ph.Thinking = false;
+                    ph.Text = "";
+                    ph.Prep = 0;
+                    ph.Thought = text;
+                    ph.ShowTime = ShouldShowTime();
+                    item = ph;
+                    _streamItems[sid] = item;
+                    _thinkPush[sid] = (Environment.TickCount64, text.Length);
+                    Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = item.Id,
+                               thinking = false, text = "", prep = 0, thought = text });
+                    return;
                 }
                 item = new ChatItem
                 {
@@ -614,9 +804,16 @@ public sealed partial class Kernel
                 _streamItems[sid] = item;
                 conv.Items.Add(item);
                 Emit(new { ev = "add", kind = 0, conv = sid, item = ItemJson(item) });
+                _thinkPush[sid] = (Environment.TickCount64, text.Length);
                 return;
             }
             item.Thought = text;
+            // 每个 token 都推一次会让前端反复重建整块气泡，长思考时肉眼可见地卡。
+            // 节流到「70ms 或 32 字」一次；最后一次完整文本由 OnAgentReasoning 兜底补齐。
+            long now = Environment.TickCount64;
+            if (_thinkPush.TryGetValue(sid, out var last) && now - last.Ms < 70 && text.Length - last.Len < 32)
+                return;
+            _thinkPush[sid] = (now, text.Length);
             Emit(new { ev = "msgUpdate", kind = 0, conv = sid, id = item.Id, thought = text });
         }
     }
@@ -781,7 +978,10 @@ public sealed partial class Kernel
         switch (GetAgentState(sid))
         {
             case RunState.Running:
-                StopAgent(sid);
+                // 忙碌时发消息：进排队队列，等这一轮结束再依次发送，不打断当前工作。
+                // 空文本 = 用户按的是圆形「停止」按钮（或没内容），保持原来的停止语义。
+                if (text.Length > 0) EnqueuePrompt(sid, text);
+                else StopAgent(sid);
                 return;
             case RunState.Stopped:
                 // 中止后如果发了新消息：当作全新一轮，不并入旧任务的恢复
@@ -835,10 +1035,124 @@ public sealed partial class Kernel
         if (_agentCts.TryGetValue(sid, out var cts)) cts.Cancel();
     }
 
+    // ---- 引导会话 / 排队 ---------------------------------------------------
+
+    private static string QTrunc(string s, int n)
+        => string.IsNullOrEmpty(s) ? "" : (s.Length <= n ? s : s[..n] + "…");
+
+    /// <summary>忙碌时发来的消息入队，并推一条事件让界面画出「排队条」。</summary>
+    /// 不再往对话里塞「已加入队列」的系统提示：排队条本身就是回执，塞一条反而把真消息埋了。
+    private void EnqueuePrompt(int sid, string text)
+    {
+        lock (_queueGate)
+        {
+            var list = QueueListLocked(sid);
+            list.Add(new QueueItem { Id = ++_queueSeq, Text = text });
+        }
+        EmitPromptQueue(sid);
+    }
+
+    /// <summary>取出队首一条（排空用）。</summary>
+    private bool TryTakeQueued(int sid, out string text)
+    {
+        lock (_queueGate)
+        {
+            text = "";
+            if (!_promptQueue.TryGetValue(sid, out var list) || list.Count == 0) return false;
+            text = list[0].Text;
+            list.RemoveAt(0);
+            return true;
+        }
+    }
+
+    /// <summary>把「排队消息 + 待采纳引导」一起推给界面：带 id 和全文，界面才能单条复制/删除。</summary>
+    private void EmitPromptQueue(int sid)
+    {
+        var items = new List<object>();
+        int queued;
+        lock (_queueGate)
+        {
+            var list = QueueListLocked(sid);
+            queued = list.Count;
+            foreach (var it in list) items.Add(new { id = it.Id, kind = "queue", text = it.Text });
+        }
+        int guide = 0;
+        foreach (var (id, text) in _agent.PendingGuidance(sid))
+        {
+            items.Add(new { id = id, kind = "guide", text = text });
+            guide++;
+        }
+        Emit(new { ev = "promptQueue", sid, queued, guidance = guide, items });
+    }
+
+    /// <summary>清空排队（用户点"清空排队"）：排队和引导一起清，别让界面清了个寂寞。</summary>
+    private void ClearPromptQueue(JsonElement a)
+    {
+        int sid = GetInt(a, "sid", _agentCur.Sid);
+        lock (_queueGate) QueueListLocked(sid).Clear();
+        _agent.ClearGuidance(sid);
+        EmitPromptQueue(sid);
+    }
+
+    /// <summary>从队列里删掉单条（排队消息或还没被采纳的引导）。</summary>
+    private void RemoveQueuedItem(JsonElement a)
+    {
+        int sid = GetInt(a, "sid", _agentCur.Sid);
+        // 字段名用 qid 而不是 id：请求信封里的 id 是 RPC 序号（call() 最后才写，会把这个覆盖掉），
+        // 用 id 传条目号会被请求号顶掉，表现就是「点了删除，条目还在」。
+        int id = GetInt(a, "qid", 0);
+        string kind = GetStr(a, "kind") ?? "queue";
+        bool removed;
+        if (kind == "guide") removed = _agent.RemoveGuidance(sid, id);
+        else
+        {
+            lock (_queueGate) removed = _promptQueue.TryGetValue(sid, out var list) && list.RemoveAll(x => x.Id == id) > 0;
+        }
+        EmitPromptQueue(sid);
+        if (!removed) AddAgentSys(sid, "这条已经发出去了，来不及撤回了。");
+    }
+
+    /// <summary>引导会话：把文字排进当前轮的下一 turn，不中断模型、不取消任务。</summary>
+    private void GuideSession(JsonElement a)
+    {
+        string text = (GetStr(a, "text") ?? "").Trim();
+        if (text.Length == 0) return;
+        int sid = GetInt(a, "sid", _agentCur.Sid);
+        if (GetAgentState(sid) != RunState.Running)
+        {
+            // 没在跑：引导等价于直接发一条新消息
+            SetAgentState(sid, RunState.Idle);
+            _ = RouteAndRunAsync(sid, text);
+            return;
+        }
+        _agent.EnqueueGuidance(sid, text);
+        EmitPromptQueue(sid);
+    }
+
+    /// <summary>一轮结束后调用：把排队的消息依次发出去（不会重入）。</summary>
+    private async Task DrainPromptQueueAsync(int sid)
+    {
+        if (!_draining.TryAdd(sid, 0)) return;   // 已有一个排空循环在跑
+        try
+        {
+            while (GetAgentState(sid) == RunState.Idle && TryTakeQueued(sid, out var next))
+            {
+                EmitPromptQueue(sid);
+                await RouteAndRunAsync(sid, next).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            _draining.TryRemove(sid, out _);
+            EmitPromptQueue(sid);
+        }
+    }
+
     private async Task RunAgentAsync(int sid, string text)
     {
         SetAgentState(sid, RunState.Running);
         AddAgentThinking(sid);
+        VoiceTurnBegin(sid);
         var cts = new CancellationTokenSource();
         _agentCts[sid] = cts;
         try
@@ -868,11 +1182,20 @@ public sealed partial class Kernel
         {
             _agentCts.Remove(sid);
             PatchStreamModel(sid);
-            _streamItems.Remove(sid);
+            // 语音收尾必须排在清 _streamItems 之前：最后半句是异步合成的，先留下
+            // 「这段音频属于哪条气泡」的快照，否则轮末的语音成了孤儿（气泡上没有重播）。
+            ChatItem? voiceBubble;
+            lock (_gate) voiceBubble = _streamItems.TryGetValue(sid, out var vb) ? vb : null;
+            VoiceFinishTurn(sid, voiceBubble);
+            lock (_gate) _streamItems.Remove(sid);
             RemoveAgentThinking(sid);
             RemoveAgentWorking(sid);
             EmitStatus(0);
             ScheduleSave();
+            // 排队：这一轮正常结束（Idle）就把队列里的消息依次发出去。
+            // 重入由 _draining 挡住：排空循环里再调 RunAgentAsync 时不会再次递归。
+            if (GetAgentState(sid) == RunState.Idle && HasQueued(sid))
+                _ = DrainPromptQueueAsync(sid);
         }
     }
 
@@ -880,6 +1203,7 @@ public sealed partial class Kernel
     {
         SetAgentState(sid, RunState.Running);
         AddAgentThinking(sid);
+        VoiceTurnBegin(sid);
         var cts = new CancellationTokenSource();
         _agentCts[sid] = cts;
         try
@@ -908,7 +1232,12 @@ public sealed partial class Kernel
         {
             _agentCts.Remove(sid);
             PatchStreamModel(sid);
-            _streamItems.Remove(sid);
+            // 语音收尾必须排在清 _streamItems 之前：最后半句是异步合成的，先留下
+            // 「这段音频属于哪条气泡」的快照，否则轮末的语音成了孤儿（气泡上没有重播）。
+            ChatItem? voiceBubble;
+            lock (_gate) voiceBubble = _streamItems.TryGetValue(sid, out var vb) ? vb : null;
+            VoiceFinishTurn(sid, voiceBubble);
+            lock (_gate) _streamItems.Remove(sid);
             RemoveAgentThinking(sid);
             RemoveAgentWorking(sid);
             EmitStatus(0);
@@ -920,6 +1249,7 @@ public sealed partial class Kernel
     {
         SetAgentState(sid, RunState.Running);
         AddAgentThinking(sid);
+        VoiceTurnBegin(sid);
         var cts = new CancellationTokenSource();
         _agentCts[sid] = cts;
         try
@@ -941,7 +1271,12 @@ public sealed partial class Kernel
         {
             _agentCts.Remove(sid);
             PatchStreamModel(sid);
-            _streamItems.Remove(sid);
+            // 语音收尾必须排在清 _streamItems 之前：最后半句是异步合成的，先留下
+            // 「这段音频属于哪条气泡」的快照，否则轮末的语音成了孤儿（气泡上没有重播）。
+            ChatItem? voiceBubble;
+            lock (_gate) voiceBubble = _streamItems.TryGetValue(sid, out var vb) ? vb : null;
+            VoiceFinishTurn(sid, voiceBubble);
+            lock (_gate) _streamItems.Remove(sid);
             RemoveAgentThinking(sid);
             RemoveAgentWorking(sid);
             EmitStatus(0);

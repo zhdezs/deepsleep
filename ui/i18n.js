@@ -26,6 +26,8 @@
     /* ---- 侧栏 ---- */
     '搜索对话': 'Search chats',
     '新建对话': 'New chat',
+    '普通对话': 'Chat',
+    '多模态设计': 'Multimodal design',
     '长期记忆': 'Long-term memory',
     '技能管理': 'Skills',
     '记忆': 'Memory',
@@ -40,6 +42,7 @@
     '添加上下文 / 更多': 'Add context / more',
     '工具权限模式': 'Tool permission mode',
     'chat · 聊天': 'chat · talk only',
+    'plan · 只规划': 'plan · plan only',
     'work · 需确认': 'work · ask first',
     'boom · 全自动': 'boom · full auto',
     '技能与指令（/）': 'Skills & commands (/)',

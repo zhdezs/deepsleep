@@ -37,7 +37,7 @@ public static class ClusterStore
     {
         try
         {
-            File.WriteAllText(PathFor(dataDir), JsonSerializer.Serialize(state, JsonOpts));
+            AtomicFile.WriteAllText(PathFor(dataDir), JsonSerializer.Serialize(state, JsonOpts));
         }
         catch { /* 保存失败不影响运行 */ }
     }

@@ -4,6 +4,8 @@ using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -63,8 +65,46 @@ public sealed class ApiClient : IDisposable
         string tag = (ConvTag ?? "").Trim();
         if (tag.Length > 0) req.Headers.TryAddWithoutValidation("X-DeepSleep-Conv", tag);
     }
+
+    /// <summary>DeepSeek 账号 token 的来源（登录后由内核注入）。</summary>
+    public static Func<string?>? DshToken { get; set; }
+
+    /// <summary>「用账号而不是 Key」的哨兵：ApiKey 写成 <c>dsh:</c> 就表示走 DeepSeek 账号登录。</summary>
+    public const string DshKey = "dsh:";
+
+    public static bool IsDshKey(string? key)
+        => (key ?? "").Trim().StartsWith(DshKey, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// 鉴权头：普通供应商是 Bearer / x-api-key；DeepSeek 账号是 <c>x-dsh-auth-token</c>（不加 Bearer）。
+    /// 账号 token 不跟着配置走，原因见 DeepSeekAccount 的注释：它由登录流程签发，而不是用户抄来的。
+    /// </summary>
+    private void ApplyAuth(HttpRequestMessage req)
+    {
+        string key = (ApiKey ?? "").Trim();
+        if (IsDshKey(key))
+        {
+            // 允许 "dsh:<token>" 直接内联（老配置 / 手工粘贴），否则从账号服务取当前 token
+            string token = key.Length > DshKey.Length ? key[DshKey.Length..] : (DshToken?.Invoke() ?? "");
+            token = token.Trim();
+            if (token.Length == 0)
+            {
+                LastError = "DeepSeek 账号没有登录（或登录已失效），请到设置里重新登录。";
+                return;
+            }
+            DeepSeekAccount.ApplyAccountHeaders(req, token);
+            return;
+        }
+        // 按实际地址判断，而不是按设置里的 Format：地址写了 /messages 就一定是 Messages 协议，
+        // 反过来 Format 填了 anthropic 但地址还是 chat/completions 的，不能把它当 Messages 发。
+        if (Endpoint.Contains("/messages", StringComparison.OrdinalIgnoreCase))
+            req.Headers.TryAddWithoutValidation("x-api-key", key);
+        else req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + key);
+    }
     /// <summary>API 协议格式：openai（兼容）/ anthropic（Claude）/ gemini（Google）。</summary>
     public string Format { get; set; } = "openai";
+    /// <summary>自定义请求体（JSON 对象）：合并进每次请求，同名覆盖、嵌套对象递归合并。空 = 不改。</summary>
+    public string ExtraBody { get; set; } = "";
     /// <summary>启用深度思考（DeepSeek v4 的 thinking 模式）。</summary>
     public bool Thinking { get; set; } = false;
     /// <summary>思考强度：low / medium / high（配合 Thinking 使用）。</summary>
@@ -117,11 +157,33 @@ public sealed class ApiClient : IDisposable
     /// <summary>这一轮原生工具走通了吗（发了 tools、接口也认了）。 false 且 ToolCalls 为空 = 走了文本 JSON 协议。</summary>
     public bool NativeToolsUsed { get; private set; }
 
+    /// <summary>
+    /// 并发安全的「这条线路拒过某参数」集合。
+    ///
+    /// 以前是裸 HashSet：主会话和 Worker / 集群会话共用同一个 ApiClient，两条线同时撞 400
+    /// 就会并发 Add/Remove —— HashSet 不是线程安全的，轻则丢标记（于是每一轮都白撞一次 400），
+    /// 重则内部桶链表成环，读的时候直接卡死。语义和 HashSet 完全一致，调用点不用改。
+    /// </summary>
+    private sealed class RejectSet
+    {
+        private readonly ConcurrentDictionary<string, byte> _map = new(StringComparer.Ordinal);
+        public bool Add(string key) => _map.TryAdd(key, 0);
+        public void Remove(string key) => _map.TryRemove(key, out _);
+        public bool Contains(string key) => _map.ContainsKey(key);
+        public void Clear() => _map.Clear();
+    }
+
     /// <summary>哪些「地址|模型」拒过 tools 参数：同一条线不再重复试，直接走文本 JSON 协议。</summary>
-    private readonly HashSet<string> _toolsRejected = new();
+    private readonly RejectSet _toolsRejected = new();
 
     /// <summary>哪些线路拒过 stream_options（OpenAI 系要它才在流式里回 usage）：撞过一次就不再发。</summary>
-    private readonly HashSet<string> _usageParamRejected = new();
+    private readonly RejectSet _usageParamRejected = new();
+
+    /// <summary>哪些线路拒过 cache_control（Anthropic 提示缓存）：撞过一次就不再发，免得每轮都 400 一次。</summary>
+    private readonly RejectSet _cacheRejected = new();
+
+    /// <summary>哪些「地址|模型」没有 /v1/messages 端点：自动选了 Claude 的 messages 协议但线路不认，之后退回 OpenAI 兼容。</summary>
+    private readonly RejectSet _anthropicRejected = new();
 
     private string ToolKey => Url + "|" + Model;
 
@@ -258,6 +320,13 @@ public sealed class ApiClient : IDisposable
             if (lower.Contains("/responses")) return "responses";
             if (lower.Contains("/messages")) return "anthropic";
             if (lower.Contains(":generatecontent")) return "gemini";
+            // Claude 走 messages 才拿得到提示缓存（经 OpenAI 兼容层转一遍基本没缓存）。
+            // 用户只填了根地址 / /v1 时按模型名自动选 messages；明确写了 /chat/completions 就尊重他的手选。
+            if (Format == "openai" &&
+                Model.Contains("claude", StringComparison.OrdinalIgnoreCase) &&
+                !_anthropicRejected.Contains(ToolKey) &&
+                !lower.Contains("/chat/completions") && !lower.Contains("/completions"))
+                return "anthropic";
             return Format;
         }
     }
@@ -285,19 +354,60 @@ public sealed class ApiClient : IDisposable
             return u.TrimEnd('/') + (noPath ? "/v1/responses" : "/responses");
         }
         if (format == "anthropic")
-            return lower.Contains("/messages") ? u : u.TrimEnd('/') + "/v1/messages";
+        {
+            if (lower.Contains("/messages")) return u;
+            // 已经写到 /v1 就别再拼一个 /v1 出来（以前会变成 /v1/v1/messages）
+            if (lower.EndsWith("/v1")) return u.TrimEnd('/') + "/messages";
+            string hp = u;
+            int sc = hp.IndexOf("://", StringComparison.Ordinal);
+            if (sc >= 0) hp = hp[(sc + 3)..];
+            int fs = hp.IndexOf('/');
+            bool root = fs < 0 || hp[(fs + 1)..].Trim('/').Length == 0;
+            return u.TrimEnd('/') + (root ? "/v1/messages" : "/messages");
+        }
         if (lower.Contains("/chat/completions") || lower.Contains("/completions")) return u;
         // 已经写了别的合法端点（responses / messages）就别乱拼路径
         if (lower.Contains("/responses") || lower.Contains("/messages")) return u;
         return u.TrimEnd('/') + "/chat/completions";
     }
 
+    /// <summary>
+    /// 把用户自定义的请求体合并进来：同名键覆盖，对象递归合并，数组整体替换。
+    /// 用来补官方没暴露的参数（top_k / safetySettings / metadata…），或临时压掉默认值。
+    /// </summary>
+    private void ApplyExtraBody(Dictionary<string, object?> payload)
+    {
+        string extra = (ExtraBody ?? "").Trim();
+        if (extra.Length == 0) return;
+        JsonObject? add = null;
+        try { add = JsonNode.Parse(extra) as JsonObject; } catch { LastError = "自定义请求体不是合法的 JSON 对象，本次已忽略"; return; }
+        if (add == null || add.Count == 0) return;
+        if (JsonSerializer.SerializeToNode(payload) is not JsonObject node) return;
+        MergeJson(node, add);
+        payload.Clear();
+        foreach (var kv in node) payload[kv.Key] = kv.Value?.DeepClone();
+    }
+
+    private static void MergeJson(JsonObject target, JsonObject add)
+    {
+        foreach (var kv in add)
+        {
+            if (kv.Value is JsonObject jo && target[kv.Key] is JsonObject to) MergeJson(to, jo);
+            else target[kv.Key] = kv.Value?.DeepClone();
+        }
+    }
+
     /// <summary>HTTP 错误信息：带上状态码含义提示，方便在设置里对症改配置。</summary>
     private string HttpError(HttpResponseMessage resp)
     {
+        bool account = IsDshKey(ApiKey);
         string hint = (int)resp.StatusCode switch
         {
+            // 账号登录和 API Key 的失败原因不同：401 不是「Key 错了」，而是登录过期或没登录；
+            // 402 在这条链路上就是「账号额度用完了」，直接说清楚，别让人猜。
+            401 or 403 when account => "（DeepSeek 账号登录已失效，去设置里重新登录）",
             401 or 403 => "（API Key 无效或没有权限）",
+            402 when account => "（DeepSeek 账号额度不足，去 platform.deepseek.com 充值或等赠送额度刷新）",
             404 => "（地址或模型名不对：OpenAI 兼容地址一般要写到 /chat/completions）",
             429 => "（触发限流，稍后重试或换模型）",
             502 or 503 or 504 => "（网关等不到上游就返回了，稍后重试或换线路）",
@@ -326,7 +436,7 @@ public sealed class ApiClient : IDisposable
     {
         if (!Configured)
         {
-            LastError = "未配置 API Key";
+            LastError = "还没配置模型：去设置里绑定一个供应商，或登录 DeepSeek 账号（免 API Key）。";
             return null;
         }
         // 一律走流式。非流式要等服务端生成完才回第一个字节，长回答几分钟不动，看起来像卡死。
@@ -357,7 +467,7 @@ public sealed class ApiClient : IDisposable
     {
         if (!Configured)
         {
-            LastError = "未配置 API Key";
+            LastError = "还没配置模型：去设置里绑定一个供应商，或登录 DeepSeek 账号（免 API Key）。";
             return null;
         }
         if (ImageRejectedHere)
@@ -491,7 +601,7 @@ public sealed class ApiClient : IDisposable
         IReadOnlyList<(string Role, string Content)> messages,
         Action<string>? onDelta = null, int timeoutSeconds = 600, CancellationToken ct = default,
         Action<string>? onReasoning = null,
-        int idleSeconds = 30, int maxResumes = 3, Action<string>? onStatus = null,
+        int idleSeconds = 75, int maxResumes = 3, Action<string>? onStatus = null,
         int maxOut = 8192, bool noThinking = false, IReadOnlyList<ApiTool>? tools = null)
         => ChatStreamAsync(system, ToApiMsgs(messages), onDelta, timeoutSeconds, ct, onReasoning,
             idleSeconds, maxResumes, onStatus, maxOut, noThinking, tools);
@@ -502,12 +612,12 @@ public sealed class ApiClient : IDisposable
         IReadOnlyList<ApiMsg> messages,
         Action<string>? onDelta = null, int timeoutSeconds = 600, CancellationToken ct = default,
         Action<string>? onReasoning = null,
-        int idleSeconds = 30, int maxResumes = 3, Action<string>? onStatus = null,
+        int idleSeconds = 75, int maxResumes = 3, Action<string>? onStatus = null,
         int maxOut = 8192, bool noThinking = false, IReadOnlyList<ApiTool>? tools = null)
     {
         if (!Configured)
         {
-            LastError = "未配置 API Key";
+            LastError = "还没配置模型：去设置里绑定一个供应商，或登录 DeepSeek 账号（免 API Key）。";
             return null;
         }
         ResetReasoning();
@@ -527,11 +637,14 @@ public sealed class ApiClient : IDisposable
 
             if (EffectiveFormat == "anthropic")
                 return await ChatAnthropicAsync(system, messages, cts.Token, stream: true, onDelta: onDelta,
-                    maxOut: maxOut, idleSeconds: Math.Max(idleSeconds, 90), tools: useTools);   // 首字节可能排队，比 OpenAI 线路给得宽
+                    maxOut: maxOut, idleSeconds: Math.Max(idleSeconds, 90), tools: useTools,
+                    onReasoning: onReasoning);   // 首字节可能排队，比 OpenAI 线路给得宽
             if (EffectiveFormat == "gemini")
-                return await ChatGeminiAsync(system, messages, cts.Token, stream: true, onDelta: onDelta, tools: useTools);
+                return await ChatGeminiAsync(system, messages, cts.Token, stream: true, onDelta: onDelta,
+                    tools: useTools, onReasoning: onReasoning);
             if (EffectiveFormat == "responses")
-                return await ChatResponsesAsync(system, messages, cts.Token, stream: true, onDelta: onDelta, tools: useTools);
+                return await ChatResponsesAsync(system, messages, cts.Token, stream: true, onDelta: onDelta,
+                    tools: useTools, onReasoning: onReasoning);
 
             var sb = new StringBuilder();
             int resumes = 0;
@@ -576,10 +689,10 @@ public sealed class ApiClient : IDisposable
                 IdleAborted = true;
                 if (++resumes > maxResumes)
                 {
-                    LastError = $"模型连续 {resumes} 次在 {idleSeconds} 秒内没有响应，已停止等待";
+                    LastError = $"上游连续 {resumes} 次在 {idleSeconds} 秒内没有数据，已停止等待";
                     return sb.Length > 0 ? sb.ToString() : null;
                 }
-                onStatus?.Invoke($"⏸ 模型 {idleSeconds} 秒无响应，已暂停并自动恢复（{resumes}/{maxResumes}）");
+                onStatus?.Invoke($"⏸ 上游 {idleSeconds} 秒没吐数据，正在自动续上（{resumes}/{maxResumes}）");
                 // 稍等一下再发：立刻重发多半会撞同一个坑（网关排队 / 连接被吞）
                 await Task.Delay(600, ct).ConfigureAwait(false);
             }
@@ -688,8 +801,9 @@ public sealed class ApiClient : IDisposable
                 sentThinkingOff = true;
             }
             using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+            ApplyExtraBody(payload);
             req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-            req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + ApiKey.Trim());
+            ApplyAuth(req);
             ApplyConvTag(req);
 
             using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token)
@@ -717,11 +831,14 @@ public sealed class ApiClient : IDisposable
                 if (sentTools && ((int)resp.StatusCode == 400 || (int)resp.StatusCode == 422) &&
                     LooksLikeToolsUnsupported(errBody))
                 {
+                    // 同样：先标再重发，去掉 tools 也一样失败就把标记撤掉（锅不在 tools，别永久关掉原生工具）
                     _toolsRejected.Add(ToolKey);
                     LastError = "接口不支持原生工具调用，已退回文本 JSON 协议";
-                    return await StreamOnceAsync(system, messages, onDelta, outerCt, onReasoning,
+                    StreamOutcome retry = await StreamOnceAsync(system, messages, onDelta, outerCt, onReasoning,
                         idleSeconds, timeoutSeconds, maxOut, noThinking, allowThinkingParam, tools: null)
                         .ConfigureAwait(false);
+                    if (retry == StreamOutcome.Failed) _toolsRejected.Remove(ToolKey);
+                    return retry;
                 }
                 // 这个模型不认 thinking 参数：记住，去掉它重发一次。
                 // 别把「参数不支持」当成「模型不可用」——以前这种情况只会甩给用户一句 400。
@@ -884,16 +1001,36 @@ public sealed class ApiClient : IDisposable
         },
     };
 
-    /// <summary>tools 被拒？只在「401/400 且明确说不支持这个参数」时判是，别的 400 不能被误判成不支持。</summary>
+    /// <summary>
+    /// tools 被拒？只有在「拒绝词紧跟在 tools / function 这些字段名旁边」时才算。
+    ///
+    /// 以前是「正文里出现 tool + 出现 invalid parameter 之类」就判是，太松了：
+    /// 报错里顺嘴写一句「tools were given」而真正被拒的是 max_tokens，
+    /// 或者 cache_control 报错时提到 tools，都会被误判成「这条线不支持原生工具」，
+    /// 然后这条线路就永久退回文本 JSON（要重启才恢复），原生工具白丢。
+    /// 判错的代价远大于多试一次的代价，所以改成按「字段名 + 周边 80 字的拒绝词」来判。
+    /// </summary>
     private static bool LooksLikeToolsUnsupported(string body)
     {
         string b = (body ?? "").ToLowerInvariant();
         if (b.Length == 0) return false;
-        if (!(b.Contains("tool") || b.Contains("function"))) return false;
-        return b.Contains("unsupported") || b.Contains("not support") || b.Contains("does not support") ||
-               b.Contains("doesn't support") || b.Contains("unknown parameter") ||
-               b.Contains("unrecognized") || b.Contains("invalid parameter") ||
-               b.Contains("extra fields") || b.Contains("not allowed") || b.Contains("not permitted");
+
+        static bool RejectNear(string window) =>
+            window.Contains("unsupported") || window.Contains("not support") ||
+            window.Contains("does not support") || window.Contains("doesn't support") ||
+            window.Contains("unknown parameter") || window.Contains("unrecognized") ||
+            window.Contains("unexpected") || window.Contains("invalid parameter") ||
+            window.Contains("extra fields") || window.Contains("not allowed") ||
+            window.Contains("not permitted") || window.Contains("not valid");
+
+        // 字段名：tools / tool_choice / tool_use / functions / function_call（按词边界，别把 toolbar 算进来）
+        foreach (Match m in Regex.Matches(b, @"\b(tools?|tool_choice|tool_use|functions?|function_call)\b"))
+        {
+            int from = Math.Max(0, m.Index - 80);
+            int len = Math.Min(b.Length - from, m.Length + 160);
+            if (RejectNear(b.Substring(from, len))) return true;
+        }
+        return false;
     }
 
     /// <summary>流式 delta.tool_calls 累加：按 index 归位，name / arguments 分段拼接。</summary>
@@ -940,7 +1077,8 @@ public sealed class ApiClient : IDisposable
     // Responses API：系统提示走 instructions，对话走 input，结果在 output。
     private async Task<string?> ChatResponsesAsync(string system,
         IReadOnlyList<ApiMsg> messages, CancellationToken ct,
-        bool stream, Action<string>? onDelta, int maxOut = 8192, IReadOnlyList<ApiTool>? tools = null)
+        bool stream, Action<string>? onDelta, int maxOut = 8192, IReadOnlyList<ApiTool>? tools = null,
+        Action<string>? onReasoning = null)
     {
         var input = new List<object>();
         foreach (var m in messages)
@@ -1005,9 +1143,9 @@ public sealed class ApiClient : IDisposable
             payload["reasoning"] = new { effort = string.IsNullOrWhiteSpace(EffortParam) ? "medium" : EffortParam };
 
         using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+        ApplyExtraBody(payload);
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + ApiKey.Trim());
-        ApplyConvTag(req);
+        ApplyAuth(req);
 
         using var resp = await _http.SendAsync(req,
             stream ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead, ct)
@@ -1027,8 +1165,10 @@ public sealed class ApiClient : IDisposable
                 LooksLikeToolsUnsupported(errBody))
             {
                 _toolsRejected.Add(ToolKey);
-                return await ChatResponsesAsync(system, messages, ct, stream, onDelta, maxOut, tools: null)
+                string? retry = await ChatResponsesAsync(system, messages, ct, stream, onDelta, maxOut, tools: null)
                     .ConfigureAwait(false);
+                if (retry == null && !string.IsNullOrEmpty(LastError)) _toolsRejected.Remove(ToolKey);
+                return retry;
             }
             return null;
         }
@@ -1100,7 +1240,10 @@ public sealed class ApiClient : IDisposable
                     "response.reasoning_summary.delta")
                 {
                     if (ev.TryGetProperty("delta", out var rd) && rd.ValueKind == JsonValueKind.String)
+                    {
                         AddReasoning(rd.GetString());
+                        onReasoning?.Invoke(Reasoning);
+                    }
                     return null;
                 }
                 if (type == "response.incomplete")
@@ -1267,10 +1410,10 @@ public sealed class ApiClient : IDisposable
     }
 
     /// <summary>Anthropic 消息表：tool_use / tool_result 都是内容块；连续的工具回执合成一条 user 消息， 否则 Claude 会因为「连续两条 user」直接 400。</summary>
-    private static List<object> BuildAnthropicMsgs(IReadOnlyList<ApiMsg> messages)
+    private static List<object> BuildAnthropicMsgs(IReadOnlyList<ApiMsg> messages, bool cacheTail = false)
     {
-        var list = new List<(string Role, List<object> Blocks)>();
-        void Push(string role, List<object> blocks)
+        var list = new List<(string Role, List<Dictionary<string, object?>> Blocks)>();
+        void Push(string role, List<Dictionary<string, object?>> blocks)
         {
             if (list.Count > 0 && list[^1].Role == role && role == "user")
             {
@@ -1279,22 +1422,23 @@ public sealed class ApiClient : IDisposable
             }
             list.Add((role, blocks));
         }
+        static Dictionary<string, object?> TextBlock(string text) => new() { ["type"] = "text", ["text"] = text };
         foreach (var m in messages)
         {
             if (m.Role == "tool" && !string.IsNullOrEmpty(m.ToolCallId))
             {
-                Push("user", new List<object>
+                Push("user", new List<Dictionary<string, object?>>
                 {
-                    new { type = "tool_result", tool_use_id = m.ToolCallId, content = m.Content ?? "" },
+                    new() { ["type"] = "tool_result", ["tool_use_id"] = m.ToolCallId, ["content"] = m.Content ?? "" },
                 });
                 continue;
             }
             if (m.Role == "assistant" && m.ToolCalls is { Count: > 0 })
             {
-                var blocks = new List<object>();
-                if (!string.IsNullOrWhiteSpace(m.Content)) blocks.Add(new { type = "text", text = PlainText(m.Content!) });
+                var blocks = new List<Dictionary<string, object?>>();
+                if (!string.IsNullOrWhiteSpace(m.Content)) blocks.Add(TextBlock(PlainText(m.Content!)));
                 foreach (var c in m.ToolCalls)
-                    blocks.Add(new { type = "tool_use", id = c.Id, name = c.Name, input = ArgsElement(c.Arguments) });
+                    blocks.Add(new() { ["type"] = "tool_use", ["id"] = c.Id, ["name"] = c.Name, ["input"] = ArgsElement(c.Arguments) });
                 list.Add(("assistant", blocks));
                 continue;
             }
@@ -1304,17 +1448,41 @@ public sealed class ApiClient : IDisposable
             var img = ReadImage(m.Content!);
             if (img != null)
             {
-                var pic = new List<object>
+                var pic = new List<Dictionary<string, object?>>
                 {
-                    new { type = "image", source = new { type = "base64", media_type = img.Value.Mime, data = img.Value.Base64 } },
+                    new()
+                    {
+                        ["type"] = "image",
+                        ["source"] = new { type = "base64", media_type = img.Value.Mime, data = img.Value.Base64 },
+                    },
                 };
                 if (!string.IsNullOrWhiteSpace(img.Value.Text))
-                    pic.Add(new { type = "text", text = img.Value.Text });
+                    pic.Add(TextBlock(img.Value.Text));
                 Push(m.Role == "assistant" ? "assistant" : "user", pic);
                 continue;
             }
             Push(m.Role == "assistant" ? "assistant" : "user",
-                new List<object> { new { type = "text", text = PlainText(m.Content!) } });
+                new List<Dictionary<string, object?>> { TextBlock(PlainText(m.Content!)) });
+        }
+        // 在最后一条消息上打一个缓存断点：下一轮整段历史（含系统提示、工具定义）都能命中前缀缓存，
+        // 命中部分按 10% 计费。断点必须落在内容块上，且 thinking 块不支持 cache_control，所以从后往前找。
+        if (cacheTail && list.Count > 0)
+        {
+            var tail = list[^1].Blocks;
+            // 优先打在正文块上（最稳），没有正文再退到工具调用块
+            int pick = -1;
+            for (int i = tail.Count - 1; i >= 0; i--)
+            {
+                string t = tail[i].TryGetValue("type", out var ty) ? ty as string ?? "" : "";
+                if (t is "text" or "image") { pick = i; break; }
+            }
+            if (pick < 0)
+                for (int i = tail.Count - 1; i >= 0; i--)
+                {
+                    string t = tail[i].TryGetValue("type", out var ty) ? ty as string ?? "" : "";
+                    if (t is "tool_use" or "tool_result") { pick = i; break; }
+                }
+            if (pick >= 0) tail[pick]["cache_control"] = new { type = "ephemeral" };
         }
         return list.Select(x => (object)new { role = x.Role, content = x.Blocks }).ToList();
     }
@@ -1331,15 +1499,31 @@ public sealed class ApiClient : IDisposable
     private async Task<string?> ChatAnthropicAsync(string system,
         IReadOnlyList<ApiMsg> messages, CancellationToken ct,
         bool stream, Action<string>? onDelta, int maxOut = 8192, int idleSeconds = 0,
-        IReadOnlyList<ApiTool>? tools = null)
+        IReadOnlyList<ApiTool>? tools = null, Action<string>? onReasoning = null)
     {
-        var msgs = BuildAnthropicMsgs(messages);
+        // 提示缓存：系统提示 + 历史前缀打 cache_control，命中部分按 10% 计费。
+        // 线路不认（400/422）就整条线关掉，别每轮都白撞一次。
+        bool cache = !_cacheRejected.Contains(ToolKey);
+        var msgs = BuildAnthropicMsgs(messages, cache);
+        object systemPayload = string.IsNullOrWhiteSpace(system)
+            ? ""
+            : !cache
+                ? system
+                : new object[]
+                {
+                    new Dictionary<string, object?>
+                    {
+                        ["type"] = "text",
+                        ["text"] = system,
+                        ["cache_control"] = new { type = "ephemeral" },
+                    },
+                };
         var payload = new Dictionary<string, object?>
         {
             ["model"] = Model,
             // 以前写死 8192：上层遇到「预算被思考吃光」把 maxOut 提到 32768 时，这条路径收不到，补救等于没做。
             ["max_tokens"] = maxOut,
-            ["system"] = system,
+            ["system"] = systemPayload,
             ["messages"] = msgs,
             ["stream"] = stream,
         };
@@ -1350,8 +1534,9 @@ public sealed class ApiClient : IDisposable
         // 这里不发 thinking：Anthropic 的扩展思考要求多轮历史回传 thinking 签名，
         // 而历史消息在这里都被摊平成纯文本，开了只会 400。设置里的思考强度只作用于 OpenAI 兼容线路。
         using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint);
+        ApplyExtraBody(payload);
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
-        req.Headers.TryAddWithoutValidation("x-api-key", ApiKey.Trim());
+        ApplyAuth(req);
         ApplyConvTag(req);
         req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
         // 等响应头单独计时：网关排队时可能几十秒不回头，不能让它一直干等，也不能算进正文的看门狗。
@@ -1374,12 +1559,34 @@ public sealed class ApiClient : IDisposable
                 LastError += " " + errBody;
             }
             catch { }
+            // 顺序很重要：先试「关缓存」（cache_control 是可选优化，丢了只多花点钱），
+            // 再判「tools 不支持」（丢了整个工具调用质量）。反过来就会因为缓存报错白丢原生工具。
+            // 中转站/老版本网关不认识 cache_control（有的直接说「system 必须是字符串」）：关掉缓存重发一次，
+            // 别让「省钱」变成「发不出去」。只在这条线还没关过缓存时做一次，不会反复重试。
+            if (cache && ((int)resp.StatusCode == 400 || (int)resp.StatusCode == 422))
+            {
+                _cacheRejected.Add(ToolKey);
+                return await ChatAnthropicAsync(system, messages, ct, stream, onDelta, maxOut, idleSeconds,
+                    tools: tools, onReasoning: onReasoning).ConfigureAwait(false);
+            }
             if (tools is { Count: > 0 } && ((int)resp.StatusCode == 400 || (int)resp.StatusCode == 422) &&
                 LooksLikeToolsUnsupported(errBody))
             {
+                // 先记下「这条线拒过 tools」再重发；如果去掉 tools 也一样失败，说明锅不在 tools，
+                // 就把标记撤掉 —— 宁可下次多撞一次 400，也不能白白把原生工具永远关掉。
                 _toolsRejected.Add(ToolKey);
-                return await ChatAnthropicAsync(system, messages, ct, stream, onDelta, maxOut, idleSeconds,
-                    tools: null).ConfigureAwait(false);
+                string? retry = await ChatAnthropicAsync(system, messages, ct, stream, onDelta, maxOut, idleSeconds,
+                    tools: null, onReasoning: onReasoning).ConfigureAwait(false);
+                if (retry == null && !string.IsNullOrEmpty(LastError)) _toolsRejected.Remove(ToolKey);
+                return retry;
+            }
+            // 按模型名自动选了 messages、但这条线路根本没有 /v1/messages：记住并退回 OpenAI 兼容。
+            if (((int)resp.StatusCode == 404 || (int)resp.StatusCode == 405) && Format == "openai")
+            {
+                _anthropicRejected.Add(ToolKey);
+                LastError = null;
+                return await ChatStreamAsync(system, messages, onDelta: onDelta, ct: ct,
+                    idleSeconds: Math.Max(idleSeconds, 30), maxOut: maxOut, tools: tools).ConfigureAwait(false);
             }
             return null;
         }
@@ -1398,8 +1605,14 @@ public sealed class ApiClient : IDisposable
                           sr.ValueKind == JsonValueKind.String ? sr.GetString() ?? "" : "";
             LastTruncated = false;
             if (doc.RootElement.TryGetProperty("usage", out var ause) && ause.ValueKind == JsonValueKind.Object)
-                SetUsage(IntOf(ause, "input_tokens"), IntOf(ause, "output_tokens"),
-                         IntOf(ause, "cache_read_input_tokens"));
+            {
+                // Anthropic 的 input_tokens 只算「没命中缓存的那部分」，缓存读/写单独报。
+                // 统一成 OpenAI 的口径（输入包含缓存），否则一开缓存，界面上的输入量会凭空掉一截。
+                int cin = IntOf(ause, "input_tokens");
+                int cread = IntOf(ause, "cache_read_input_tokens");
+                int cwrite = IntOf(ause, "cache_creation_input_tokens");
+                SetUsage(cin + cread + cwrite, IntOf(ause, "output_tokens"), cread);
+            }
             LastFinish = stop switch
             {
                 "max_tokens" => "length",
@@ -1447,7 +1660,7 @@ public sealed class ApiClient : IDisposable
         var streamCalls = new List<ApiToolCall>();
         var blockIndex = new Dictionary<int, int>();
         // Anthropic 分两段报用量：message_start 给输入，message_delta 给累计输出 —— 两边都要留着才对得上
-        int aIn = 0, aCache = 0;
+        int aIn = 0, aCache = 0, aTotal = 0;
         string? res = await ReadSseAsync(await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false),
             ct, onDelta, ev =>
             {
@@ -1459,7 +1672,9 @@ public sealed class ApiClient : IDisposable
                 {
                     aIn = IntOf(u0, "input_tokens");
                     aCache = IntOf(u0, "cache_read_input_tokens");
-                    SetUsage(aIn, IntOf(u0, "output_tokens"), aCache);
+                    int aWrite = IntOf(u0, "cache_creation_input_tokens");
+                    aTotal = aIn + aCache + aWrite;
+                    SetUsage(aTotal, IntOf(u0, "output_tokens"), aCache);
                     return null;
                 }
                 // 工具调用的开头：content_block_start 带 id / name
@@ -1489,7 +1704,7 @@ public sealed class ApiClient : IDisposable
                     if (st == "max_tokens") LastTruncated = true;
                     // 收尾包里带的是累计输出 token
                     if (ev.TryGetProperty("usage", out var ud) && ud.ValueKind == JsonValueKind.Object)
-                        SetUsage(aIn, IntOf(ud, "output_tokens"), aCache);
+                        SetUsage(aTotal > 0 ? aTotal : aIn, IntOf(ud, "output_tokens"), aCache);
                     if (streamCalls.Count > 0) CommitToolCalls(streamCalls);
                     return null;
                 }
@@ -1508,6 +1723,8 @@ public sealed class ApiClient : IDisposable
                 if (dtype == "thinking_delta" && delta.TryGetProperty("thinking", out var th2))
                 {
                     AddReasoning(th2.GetString());
+                    // 思考也要边想边显示：把「累积到当前的思考全文」推给界面
+                    onReasoning?.Invoke(Reasoning);
                     return null;
                 }
                 if (delta.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
@@ -1522,7 +1739,8 @@ public sealed class ApiClient : IDisposable
     // Google Gemini（generateContent / streamGenerateContent）
     private async Task<string?> ChatGeminiAsync(string system,
         IReadOnlyList<ApiMsg> messages, CancellationToken ct,
-        bool stream, Action<string>? onDelta, int maxOut = 8192, IReadOnlyList<ApiTool>? tools = null)
+        bool stream, Action<string>? onDelta, int maxOut = 8192, IReadOnlyList<ApiTool>? tools = null,
+        Action<string>? onReasoning = null)
     {
         string url = Endpoint.Replace("{model}", Model);
         if (!url.Contains(":generateContent"))
@@ -1607,6 +1825,7 @@ public sealed class ApiClient : IDisposable
             };
         }
         using var req = new HttpRequestMessage(HttpMethod.Post, url);
+        ApplyExtraBody(payload);
         req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
         req.Headers.TryAddWithoutValidation("x-goog-api-key", ApiKey.Trim());
         ApplyConvTag(req);
@@ -1626,8 +1845,11 @@ public sealed class ApiClient : IDisposable
                 LooksLikeToolsUnsupported(errBody))
             {
                 _toolsRejected.Add(ToolKey);
-                return await ChatGeminiAsync(system, messages, ct, stream, onDelta, maxOut, tools: null)
+                string? retry = await ChatGeminiAsync(system, messages, ct, stream, onDelta, maxOut, tools: null,
+                    onReasoning: onReasoning)
                     .ConfigureAwait(false);
+                if (retry == null && !string.IsNullOrEmpty(LastError)) _toolsRejected.Remove(ToolKey);
+                return retry;
             }
             return null;
         }
@@ -1645,10 +1867,16 @@ public sealed class ApiClient : IDisposable
                 (frg.GetString() ?? "").Contains("MAX_TOKENS", StringComparison.OrdinalIgnoreCase)) LastTruncated = true;
             SetGeminiUsage(doc.RootElement);
             var sb = new StringBuilder();
+            var rsb0 = new StringBuilder();
             var calls = new List<ApiToolCall>();
             if (cands[0].TryGetProperty("content", out var c0) && c0.ValueKind == JsonValueKind.Object &&
                 c0.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
-                CollectGeminiParts(parts, sb, calls);
+                CollectGeminiParts(parts, sb, calls, rsb0);
+            if (rsb0.Length > 0)
+            {
+                AddReasoning(rsb0.ToString());
+                onReasoning?.Invoke(Reasoning);
+            }
             if (calls.Count > 0) CommitToolCalls(calls);
             return sb.ToString();
         }
@@ -1667,7 +1895,14 @@ public sealed class ApiClient : IDisposable
                         cc.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array)
                     {
                         var one = new StringBuilder();
-                        CollectGeminiParts(parts, one, streamCalls);
+                        var rone = new StringBuilder();
+                        CollectGeminiParts(parts, one, streamCalls, rone);
+                        // 思考是独立通道：先推思考（界面折叠区实时刷新），再推正文
+                        if (rone.Length > 0)
+                        {
+                            AddReasoning(rone.ToString());
+                            onReasoning?.Invoke(Reasoning);
+                        }
                         return one.ToString();
                     }
                 }
@@ -1686,15 +1921,24 @@ public sealed class ApiClient : IDisposable
                      IntOf(u, "cachedContentTokenCount"));
     }
 
-    /// <summary>Gemini 的 parts：文本进 sb，函数调用进 calls（一个 part 就是一次调用，参数是完整对象）。</summary>
-    private static void CollectGeminiParts(JsonElement parts, StringBuilder sb, List<ApiToolCall> calls)
+    /// <summary>Gemini 的 parts：正文进 sb，函数调用进 calls，思考（part.thought=true）进 reasoning。</summary>
+    private static void CollectGeminiParts(JsonElement parts, StringBuilder sb, List<ApiToolCall> calls,
+                                           StringBuilder? reasoning = null)
     {
         foreach (var p in parts.EnumerateArray())
         {
             if (p.ValueKind != JsonValueKind.Object) continue;
             if (p.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
             {
-                sb.Append(t.GetString());
+                // Gemini 3 的思考以「普通 text part + thought:true」返回：以前一律当正文，
+                // 用户会看到一大段英文思考混在回答前面。现在分流到思考区。
+                bool isThought = p.TryGetProperty("thought", out var th) && th.ValueKind == JsonValueKind.True;
+                if (isThought)
+                {
+                    if (reasoning != null) reasoning.Append(t.GetString());
+                    else sb.Append(t.GetString());   // 没给思考缓冲区（老调用）时保持旧行为
+                }
+                else sb.Append(t.GetString());
                 continue;
             }
             if (p.TryGetProperty("functionCall", out var fc) && fc.ValueKind == JsonValueKind.Object)

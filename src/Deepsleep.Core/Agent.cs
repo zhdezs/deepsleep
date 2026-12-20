@@ -1,6 +1,8 @@
 ﻿using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -57,6 +59,10 @@ public sealed partial class Agent
     public const string ToolPython = "运行Python脚本";
     public const string ToolImage = "生成图片";
     public const string ToolVideo = "生成视频";
+    /// <summary>语音生成（TTS）：把一段文本合成为本地音频。登录 DeepSeek 后走 /v1/tools/tts。</summary>
+    public const string ToolSpeak = "生成语音";
+    /// <summary>语音识别（ASR）：把本地音频转成文字（麦克风录的音、或用户给的文件）。</summary>
+    public const string ToolListen = "听录音";
     /// <summary>Blender 工具。它属于「Blender 连接器」：没连上本机 Blender 时这个工具的执行器是空的， 模型看不到、也调不动（而不是先调一次再被拒）。</summary>
     public const string ToolBlender = "Blender";
     public const string ToolGitHub = "GitHub";
@@ -82,6 +88,47 @@ public sealed partial class Agent
     public const string ToolKnowledge = "查知识库";
     /// <summary>任务清单：多步任务的进度表，模型自己维护、界面实时打勾。</summary>
     public const string ToolTodo = "任务清单";
+    /// <summary>设计稿：把一段 HTML/CSS 设计落成文件、按预设尺寸渲染成 PNG，并登记进设计稿面板（版本自动递增）。</summary>
+    public const string ToolDesign = "设计稿";
+    /// <summary>视频工作流：直接往画布上摆脚本 / 图片 / 视频 / 成片节点并连好线（坐标没给就自动排版）。</summary>
+    public const string ToolWorkflow = "布置节点";
+    /// <summary>检查点：列出「写入文件」留下的历史快照，或退回到其中一格（写坏了能撤回）。</summary>
+    public const string ToolCheckpoint = "检查点";
+    /// <summary>文心助手：用后台浏览器去问百度文心（不需要 API Key，但可能要被安全验证挡一下）。</summary>
+    public const string ToolWenxin = "文心助手";
+    /// <summary>本机 AI：调用用户在本机装的程序（豆包 CLI / Claude Code / 自写脚本）在背后答一次话。</summary>
+    public const string ToolLocalAi = "本机 AI";
+
+    /// <summary>
+    /// 多模态设计模式的专用提示词：设计专家人设 + 出稿工作流。
+    /// 叠在工作模式提示词前面，授权规则仍沿用 work（读写文件/跑命令都要用户批）。
+    /// </summary>
+    public const string DesignSystemPrompt =
+        "【当前会话：多模态设计模式】\n" +
+        "你是视觉设计师 + 前端工程师。目标不是讲怎么设计，而是每一轮都交付一份**能看、能改**的设计稿。\n\n" +
+        "工作流（按顺序走，不要跳步）：\n" +
+        "1. 定需求：先确定三件事——做什么（页面 / 界面 / 海报 / 封面 / 组件）、给谁看、什么尺寸。用户没说就选最合理的默认（网页 1440×900、手机界面 390×844、海报 1080×1440、方图 1080×1080），并在回复第一句说明你选了什么。\n" +
+        "2. 读参考：用户贴了截图或参考图，先用「看图」读出它的布局结构、配色、字号层级、间距节奏，再动手；不要凭印象猜。\n" +
+        "3. 出稿：写**完整 HTML + 内联 CSS**，然后调「设计稿」工具落盘并渲染预览。名称用稳定的短名（如「登录页」「春季海报」），改版沿用同名，版本会自动递增。\n" +
+        "4. 自检：出稿后用「看图」打开预览 PNG 检查——文字有没有溢出或被裁、对比度够不够、层级清不清楚、有没有大片空白或元素挤在一起。有问题就改 HTML 重新出稿（同名 → 下一版），直到看得过去。\n" +
+        "5. 交付：回复里给出版本号、预览图路径、源文件路径，再用 3~5 行说明关键决策（配色 / 字号 / 栅格 / 动效）和下一步可选项。\n\n" +
+        "铁律：\n" +
+        "- 不要只在回复里贴 HTML 代码就算完成，必须调「设计稿」真实产出文件与预览图。\n" +
+        "- 不要用纯色方块或占位符冒充图片；需要配图就调「生成图片」，需要真实照片质感就用它。\n" +
+        "- 一次只修一类问题，改完重新出稿；不要一口气改十处，否则版本无法对比。\n" +
+        "- 用户说「再改改 / 换个风格 / 这里不行」时，沿用同名出下一版，不要另起新名字。\n" +
+        "- 中文字体优先：-apple-system, \"PingFang SC\", \"Microsoft YaHei\", system-ui, sans-serif。\n" +
+        "- 移动端稿按 390 宽度设计，正文不小于 12px，可点区域不小于 44px。\n" +
+        "- 设计要克制：一套稿最多两个强调色、三档字号层级；不要堆渐变、阴影和圆角。\n" +
+        "\n视频 / 分镜（另一条产出通道）：\n" +
+        "- 用户要短片、广告、分镜、系列镜头时，用「布置节点」把结构直接摆到视频工作流画布上：" +
+        "脚本（提示词）→ 视频（镜头）→ 成片；有首帧就加「图片」节点连到「首帧」口；已有素材就加「素材」节点（本地视频或图片），和生成镜头一起连到「成片」，按连线顺序剪成一条。坐标不用算，工具会按依赖自动排版。\n" +
+        "- 一个镜头 = 一个视频节点，提示词写清主体、镜头运动、光线、时长感；比例默认 16:9，竖屏用 9:16。\n" +
+        "- 片头字卡、数据图、流程演示这类「能算出来的画面」用「代码动画」节点（类型写 `代码`），本地渲染成片段，不调视频接口、不花额度；和素材一样连到「成片」的「视频」口。三种写法按优先级：① `渲染命令` 填一条命令行（任何程序都行，占位符 {out}/{frames}/{from}/{dur}/{fps}/{w}/{h}）；② `入口` 填 HTML / three.js 场景的绝对路径（页面要有 seekTo(t)+getCanvasDataURL()），内核用无头浏览器逐帧出片；③ `代码` 填 Python：`def draw(cv,t,i):` 里用 `cv.fill/gradient/rect/circle/line/poly/text/text_center`，末尾 `dsanim.run(draw)`。上游脚本的文字三种写法都能从环境变量 DS_TEXT 取。\n" +
+        "- 用户手上有现成视频、想直接剪进成片（不重新生成）时：给「视频」节点填 `素材`（本地视频绝对路径）——它就是这一段，不调接口、不要 Key；或者单独摆「素材」节点。别让用户为了用一条已有视频去配视频 Key。\n" +
+        "- 连线规则拿不准时，非极速模式先查知识库「视频工作流与节点连线」再动手；极速模式记住：脚本→视频用「提示词」、图片→视频用「首帧」、视频/素材→成片用「视频」，连线的「从/到」写节点数组下标（从 0 起），口写错线会被静默丢掉。\n" +
+        "- 画布默认是预览态：只摆结构和连线，不渲染。生成和导出是两件事——「生成片段」（操作=运行）才调视频接口生成片段，「导出成片」只做剪辑合成、不调视频接口。**不要**自己调「操作=运行」或「操作=导出」花额度。\n" +
+        "- 摆完先告诉用户「画布上有几段、每段是什么」，再让用户决定是否生成 / 导出；不要替用户点导出。\n";
 
     /// <summary>以理服人回怼引擎系统提示（GLM-4-Flash-250414 生成）。</summary>
     public const string CounterSystemPrompt =
@@ -110,12 +157,29 @@ public sealed partial class Agent
     private readonly ImageGenClient _image = new();
     private readonly VideoGenClient _video = new();
     private readonly VisionClient _vision = new();
+    private readonly TtsClient _tts = new();
+    private readonly AsrClient _asr = new();
+
+    /// <summary>语音合成（流式朗读 / 打电话 / 「生成语音」工具共用这一份）。</summary>
+    public TtsClient Tts => _tts;
+    /// <summary>语音识别（麦克风输入 / 打电话 / 「听录音」工具共用这一份）。</summary>
+    public AsrClient Asr => _asr;
     private readonly Engine _counter;
-    private readonly Dictionary<int, List<AgentMessage>> _sessions = new();
-    private readonly Dictionary<int, List<AgentMessage>> _archives = new();
+    private readonly ConcurrentDictionary<int, List<AgentMessage>> _sessions = new();
+
+    /// <summary>
+    /// 引导会话：用户在 AI 工作时点「引导」发来的话。线程安全地入队，
+    /// 由 RunLoopAsync 在下一轮开头 drain 进 history —— 不打断当前这一轮，也不会撞上正在 foreach 的列表。
+    /// </summary>
+    /// 每条带一个 id：界面要在排队条上单条「复制 / 删除」，光有计数做不到。
+    private sealed class GuideItem { public int Id; public string Text = ""; }
+    private readonly ConcurrentDictionary<int, List<GuideItem>> _guidance = new();
+    private readonly object _guideGate = new();
+    private int _guideSeq;
+    private readonly ConcurrentDictionary<int, List<AgentMessage>> _archives = new();
     /// <summary>每个会话的任务清单（多步任务的进度表）。只在内存里：它服务的是「这一轮跑得完」，
     /// 进程重启后模型自己会按需重建；会话历史里另有工具卡可追。</summary>
-    private readonly Dictionary<int, List<TodoItem>> _todos = new();
+    private readonly ConcurrentDictionary<int, List<TodoItem>> _todos = new();
     /// <summary>每个会话的接口用量累计：0=输入 1=输出 2=命中缓存 3=调用次数。界面底部那行 token 用量用它。</summary>
     private readonly Dictionary<int, long[]> _usage = new();
     /// <summary>每个会话当前工具调用走哪条通道：native（原生 function calling）/ text（文本 JSON 协议）。</summary>
@@ -131,11 +195,53 @@ public sealed partial class Agent
     private int _extHoldTurns;
     public void SetCustomTools(List<CustomTool> list) => _customTools = list ?? new();
 
-    private string? _lastImagePath;
-    private string? _lastVideoPath;
-    private string? _lastToolFull;   // 本次工具输出全文：只给界面卡片用
+    // 下面这几个「本轮临时状态」都走 AsyncLocal：
+    // Router 会把任务并行派给多个 Worker，它们跑在同一个 Agent 实例上。普通字段会被别的会话
+    // 覆盖 —— 表现是 A 的工具卡片显示 B 的输出、B 的回答里插进 A 刚生成的图片。
+    private readonly AsyncLocal<string?> _lastImageSlot = new();
+    private readonly AsyncLocal<string?> _lastVideoSlot = new();
+    private readonly AsyncLocal<bool> _chatToolSlot = new();
+
+    private string? _lastImagePath
+    {
+        get => _lastImageSlot.Value;
+        set => _lastImageSlot.Value = value;
+    }
+
+    private string? _lastVideoPath
+    {
+        get => _lastVideoSlot.Value;
+        set => _lastVideoSlot.Value = value;
+    }
+
+    // 「本次工具输出全文」和「当前第几轮」同理。
+    private readonly AsyncLocal<string?> _lastToolFullSlot = new();
+    private readonly AsyncLocal<int> _traceTurnSlot = new();
+
+    private string? _lastToolFull
+    {
+        get => _lastToolFullSlot.Value;
+        set => _lastToolFullSlot.Value = value;
+    }
+
+    /// <summary>本会话已经「读取文件」看过的路径（规范化绝对路径）。写入已存在的文件前必须先读过，
+    /// 否则就是这个文件被盲改 —— 模型不知道原文有几行，一覆盖就把别人的东西抹了。</summary>
+    private readonly Dictionary<int, HashSet<string>> _readPaths = new();
+    /// <summary>字典本身也要加锁：只锁内层 HashSet 不够 —— 并行 Worker 同时往里加新会话时，
+    /// Dictionary 的扩容不是线程安全的（可能抛异常，也可能读到错乱的桶）。</summary>
+    private readonly object _readGate = new();
+    /// <summary>当前跑的是第几轮（轨迹里标 turn，方便把一行行事件串成一次运行）。</summary>
+    private int _traceTurn
+    {
+        get => _traceTurnSlot.Value;
+        set => _traceTurnSlot.Value = value;
+    }
     /// <summary>chat 模式下这一轮是否允许调用「网络搜索 / 深度研究」（用户消息带搜索/研究意图时开启）。</summary>
-    private bool _chatToolMode;
+    private bool _chatToolMode
+    {
+        get => _chatToolSlot.Value;
+        set => _chatToolSlot.Value = value;
+    }
     private SemaphoreSlim? _callGate;
 
     /// <summary>后端：auto（已配置 API 则走 API，否则 Ollama）/ api / llm / local。</summary>
@@ -156,7 +262,7 @@ public sealed partial class Agent
     public bool ContextLost { get; private set; }
 
     /// <summary>已经提醒过「你正在用本机模型」的会话，每个会话只提醒一次，免得每轮都刷。</summary>
-    private readonly HashSet<int> _localNoticed = new();
+    private readonly ConcurrentDictionary<int, byte> _localNoticed = new();
 
     /// <summary>运行模式：chat（纯聊天，禁用工具）/ work（工作，执行命令需确认）/ boom（爆破，全自动）。</summary>
     public string RunMode { get; set; } = "work";
@@ -169,6 +275,10 @@ public sealed partial class Agent
 
     /// <summary>是否启用真·流式输出（逐 token 实时显示）。</summary>
     public bool Streaming { get; set; } = true;
+
+    /// <summary>界面不需要逐字输出时用的空回调：请求照样走流式（上游才会给上下文缓存），只是不往外推。</summary>
+    private static readonly Action<string> NoopDelta = _ => { };
+
 
     /// <summary>Blender 可执行文件路径（只作探测提示；真正的连接状态在 Blender 连接器里）。</summary>
     public string BlenderPath { get; set; } = "";
@@ -190,6 +300,17 @@ public sealed partial class Agent
 
     /// <summary>任务清单有变化：(会话 id、最新清单)。界面拿它在输入框上方画进度面板。</summary>
     public event Action<int, IReadOnlyList<TodoItem>>? TodoChanged;
+    /// <summary>设计稿产出了新版本（界面据此刷新设计稿面板）。</summary>
+    public event Action<int, DesignRecord>? DesignAdded;
+
+    /// <summary>AI 摆好了工作流节点（界面据此刷新画布）。</summary>
+    public event Action<int, WorkflowDoc>? WorkflowBuilt;
+
+    /// <summary>这个会话当前打开的工作流 id（由外壳提供，没打开过就返回最近一份）。</summary>
+    public Func<int, string?>? ActiveWorkflowId { get; set; }
+
+    /// <summary>工作流的运行 / 导出交给外壳（这里不直接碰内核）。</summary>
+    public Func<int, string, string, Task<string>>? WorkflowAction { get; set; }
 
     /// <summary>取某个会话当前的任务清单（没有就返回空表）。</summary>
     public IReadOnlyList<TodoItem> TodoOf(int sid)
@@ -212,6 +333,19 @@ public sealed partial class Agent
 
     /// <summary>长期记忆（跨会话）：内容会注入系统提示词，模型可用「记住/删除记忆」工具维护。</summary>
     public MemoryStore Memory { get; set; } = new("");
+
+    /// <summary>文心助手通道（后台浏览器驱动百度文心，不用 Key）。由 Kernel 注入；为空时这个工具会明说不可用。</summary>
+    public WenxinBridge? Wenxin { get; set; }
+
+    /// <summary>本机 AI 程序列表（豆包 CLI 等）。由 Kernel 注入；为空时「本机 AI」工具会明说没配。</summary>
+    public List<LocalAgentCfg> LocalAgents { get; set; } = new();
+
+    /// <summary>文件检查点（覆盖/新建文件前留一份原样，可退回）。由 Kernel 注入；
+    /// 为空时仍能用「读取文件」，只是不留快照、不拦盲写 —— 命令行 / 测试宿主不必配。</summary>
+    public CheckpointStore? Checkpoints { get; set; }
+
+    /// <summary>运行轨迹（每次工具调用、每次模型调用追加一行 JSONL）。为空时不记。</summary>
+    public TraceStore? Traces { get; set; }
 
     /// <summary>自动记忆：从用户话里提取重要事实/偏好自动写入长期记忆（集群设为 false 避免污染）。</summary>
     public bool AutoRemember { get; set; } = true;
@@ -249,8 +383,14 @@ public sealed partial class Agent
     /// <summary>思考内容的流式版本（会话 id, 累积到当前的思考全文）。 和 的区别：那个只在整轮结束时抛一次，这个边生成边抛。</summary>
     public event Action<int, string>? ReasoningStreaming;
 
+    /// <summary>工具调用参数正在生成（会话 id, 已准备的字数）。文本 JSON 协议下这段原本完全静默。</summary>
+    public event Action<int, int>? ToolPreparing;
+
     /// <summary>临时状态提示（会话 id, 文案），例如「模型 30 秒无响应，已暂停并自动恢复（1/3）」。</summary>
     public event Action<int, string>? StatusNote;
+
+    /// <summary>引导消息被并入会话历史时触发（sid, 文本），供界面显示一条气泡。</summary>
+    public event Action<int, string>? GuidanceInjected;
 
     /// <summary>接口用量快照：本轮 + 本会话累计 + 工具调用通道（原生 / 文本 JSON）。每调一次模型推一次。</summary>
     public sealed record UsageSnapshot(
@@ -308,6 +448,47 @@ public sealed partial class Agent
     private readonly AsyncLocal<int> _sessionContext = new();
     private int _currentSid { get => _sessionContext.Value; set => _sessionContext.Value = value; }
 
+    // ── 会话模式（普通 / 多模态设计）──────────────────────────────────────────
+    // 模式是会话属性：同一个 Agent 实例下，A 对话在设计、B 对话在普通对话，互不影响。
+    // 用字典存「谁是什么模式」，用 AsyncLocal 把当前这一轮的模式带进异步流程。
+    private readonly Dictionary<int, string> _convModes = new();
+    private readonly AsyncLocal<string> _modeContext = new();
+
+    /// <summary>给某个会话设置模式（normal / design）。由 Kernel 在新建、切换、改模式时调用。</summary>
+    public void SetConvMode(int sid, string mode)
+    {
+        string m = string.Equals(mode, "design", StringComparison.OrdinalIgnoreCase) ? "design" : "normal";
+        lock (_convModes) _convModes[sid] = m;
+    }
+
+    /// <summary>这个会话是不是多模态设计模式。</summary>
+    public bool IsDesignMode(int sid)
+    {
+        lock (_convModes) return _convModes.TryGetValue(sid, out var m) && m == "design";
+    }
+
+    /// <summary>当前异步流程所属会话的模式（提示词、工具集都按它分叉）。</summary>
+    private string CurrentMode => _modeContext.Value ?? "normal";
+    private bool InDesignMode => CurrentMode == "design";
+
+    /// <summary>模型调用的串行闸门：ApiClient 的中间状态是共享的，两个对话并发调会互相覆盖。</summary>
+    private readonly SemaphoreSlim _llmGate = new(1, 1);
+
+    /// <summary>
+    /// 本轮模型发起的原生工具调用快照，按会话存。
+    /// 以前用 AsyncLocal：但快照是在子方法（CallOnceCoreAsync）里写的，
+    /// 父方法（RunLoopAsync）拿到的是另一份 ExecutionContext，读回来永远是空的 ——
+    /// 表现就是「模型明明发了工具调用，界面却提示服务器繁忙」。
+    /// </summary>
+    private readonly ConcurrentDictionary<int, List<ApiToolCall>> _nativeCallsBySid = new();
+
+    /// <summary>
+    /// 同一会话里「同名 + 同参数」工具的连续调用计数。
+    /// 模型偶尔会卡在一条调用上反复重发（没读到上一次结果），不拦就会一直烧额度和轮次；
+    /// 连续第 3 次直接回一句「别重复了」，逼它收尾。
+    /// </summary>
+    private readonly Dictionary<int, (string Sig, int Count)> _toolRepeat = new();
+
     public Agent(Engine counter) => _counter = counter;
 
     /// <summary>
@@ -337,6 +518,7 @@ public sealed partial class Agent
             ? FreeKey.ChatModel : cfg.ApiModel;
         _api.ApiKey = chatFree ? freeK : cfg.ApiKey;
         _api.Format = cfg.ApiFormat;
+        _api.ExtraBody = cfg.ExtraBody ?? "";
         _api.Thinking = cfg.ApiThinking;
         _api.ReasoningEffort = cfg.ReasoningEffort;
         BlenderPath = cfg.BlenderPath ?? "";
@@ -370,7 +552,27 @@ public sealed partial class Agent
             ? "https://open.bigmodel.cn/api/paas/v4/chat/completions" : cfg.VisionApiUrl.Trim();
         _vision.ApiKey = visFree ? freeK : cfg.VisionApiKey;
         _vision.Model = cfg.VisionModel;
+
+        // 语音：地址留空 = 没配（不合成，也不花钱）。DeepSeek 登录后由 Kernel 填成 /tools/tts。
+        _tts.Url = string.IsNullOrWhiteSpace(cfg.TtsApiUrl) ? "" : cfg.TtsApiUrl.Trim();
+        _tts.ApiKey = string.IsNullOrWhiteSpace(cfg.TtsApiKey) ? cfg.ApiKey : cfg.TtsApiKey.Trim();
+        _tts.Model = cfg.TtsModel ?? "";
+        _tts.SaveDir = string.IsNullOrWhiteSpace(DataDir)
+            ? ""
+            : System.IO.Path.Combine(DataDir, "voice");
+        VoiceMuted = cfg.VoiceMuted;
+        VoiceAuto = cfg.VoiceAuto;
+
+        // 语音识别：地址留空 = 没配（麦克风输入会直接说「没配」）
+        _asr.Url = string.IsNullOrWhiteSpace(cfg.AsrApiUrl) ? "" : cfg.AsrApiUrl.Trim();
+        _asr.ApiKey = string.IsNullOrWhiteSpace(cfg.AsrApiKey) ? cfg.ApiKey : cfg.AsrApiKey.Trim();
+        _asr.Model = cfg.AsrModel ?? "";
     }
+
+    /// <summary>静音：完全不合成语音（流式朗读和「生成语音」工具都停），顶栏喇叭一键切换。</summary>
+    public bool VoiceMuted { get; set; }
+    /// <summary>流式朗读：正文一边流出来一边按句合成。</summary>
+    public bool VoiceAuto { get; set; } = true;
 
     /// <summary>应用数据目录（图片保存到其下 images 子目录）。</summary>
     public string DataDir { get; set; } = "";
@@ -430,8 +632,8 @@ public sealed partial class Agent
     public void ResetSession(int sid)
     {
         if (_sessions.TryGetValue(sid, out var history)) history.Clear();
-        _archives.Remove(sid);
-        if (_todos.Remove(sid)) TodoChanged?.Invoke(sid, Array.Empty<TodoItem>());
+        _archives.TryRemove(sid, out _);
+        if (_todos.TryRemove(sid, out _)) TodoChanged?.Invoke(sid, Array.Empty<TodoItem>());
     }
 
     /// <summary>截断到最后一个用户消息之后：清掉被中止轮的残留（assistant/tool 尾巴），保留历史对话。</summary>
@@ -455,6 +657,76 @@ public sealed partial class Agent
     {
         if (!_sessions.TryGetValue(sid, out var history)) return;
         history.Add(new AgentMessage { Role = "user", Content = text });
+    }
+
+    /// <summary>
+    /// 引导会话：把用户的话排进「下一轮开头」注入，不打断当前正在跑的这一轮。
+    /// 用队列而不是直接改 history —— AI 这边可能正 foreach 着 history 构造模型消息，
+    /// 跨线程 Add 会抛「集合已修改」。排进去的消息在下一 turn 由 DrainGuidance 取走。
+    /// </summary>
+    public int EnqueueGuidance(int sid, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return 0;
+        var list = _guidance.GetOrAdd(sid, _ => new List<GuideItem>());
+        lock (_guideGate)
+        {
+            var it = new GuideItem { Id = ++_guideSeq, Text = text.Trim() };
+            list.Add(it);
+            return it.Id;
+        }
+    }
+
+    /// <summary>本会话排队中的引导条数（界面显示"还有 N 条引导待处理"）。</summary>
+    public int PendingGuidanceCount(int sid)
+    {
+        if (!_guidance.TryGetValue(sid, out var list)) return 0;
+        lock (_guideGate) return list.Count;
+    }
+
+    /// <summary>当前还没被采纳的引导（界面拿来画排队条）。</summary>
+    public List<(int Id, string Text)> PendingGuidance(int sid)
+    {
+        var result = new List<(int, string)>();
+        if (!_guidance.TryGetValue(sid, out var list)) return result;
+        lock (_guideGate)
+        {
+            foreach (var it in list) result.Add((it.Id, it.Text));
+        }
+        return result;
+    }
+
+    /// <summary>删掉一条还没被采纳的引导（界面点「删除」）。</summary>
+    public bool RemoveGuidance(int sid, int id)
+    {
+        if (!_guidance.TryGetValue(sid, out var list)) return false;
+        lock (_guideGate) return list.RemoveAll(x => x.Id == id) > 0;
+    }
+
+    /// <summary>清空引导队列。</summary>
+    public void ClearGuidance(int sid)
+    {
+        if (!_guidance.TryGetValue(sid, out var list)) return;
+        lock (_guideGate) list.Clear();
+    }
+
+    /// <summary>在每个 turn 开头调用：把排队的引导并进历史，让模型这一轮就能看到。</summary>
+    private void DrainGuidance(int sid, List<AgentMessage> history)
+    {
+        if (!_guidance.TryGetValue(sid, out var list)) return;
+        List<GuideItem> take;
+        lock (_guideGate)
+        {
+            if (list.Count == 0) return;
+            take = new List<GuideItem>(list);
+            list.Clear();
+        }
+        foreach (var it in take)
+        {
+            var msg = new AgentMessage { Role = "user", Content = "【用户引导｜继续当前任务时采纳】" + it.Text };
+            history.Add(msg);
+            MessageAdded?.Invoke(sid, msg);
+            GuidanceInjected?.Invoke(sid, it.Text);
+        }
     }
 
     /// <summary>一句话指挥：让指挥官模型把目标拆解成子任务，返回 JSON 计划文本（给了名册就优先复用老成员）。</summary>
@@ -481,7 +753,7 @@ public sealed partial class Agent
         try
         {
             if (Backend == "api" || (Backend == "auto" && _api.Configured))
-                return await _api.ChatAsync(system, msgs) ?? "";
+                return await _api.ChatStreamAsync(system, msgs) ?? "";   // 同样走流式，只为拿上游缓存
             return await _ollama.ChatAsync(system, msgs) ?? "";
         }
         catch { return ""; }
@@ -490,9 +762,15 @@ public sealed partial class Agent
     /// <summary>最近一次运行是否被用户停止（用于界面切换"恢复"状态）。</summary>
     public bool LastRunStopped { get; private set; }
 
+    /// <summary>最近一次调用为了「服务器繁忙」自动重试了几次（界面报错时用来说清「不是没试过」）。</summary>
+    public int LastBusyRetries => _lastBusyRetries;
+    private int _lastBusyRetries;
+
     /// <summary>跑一轮智能体：多轮工具调用，直到模型给出最终回答（支持中途停止/断点恢复）。</summary>
     public async Task<string> RunAsync(int sid, string userText, CancellationToken ct = default)
     {
+        // 先把模式钉在这一轮异步流程上：后面所有提示词/工具判定都读 CurrentMode
+        lock (_convModes) _modeContext.Value = _convModes.TryGetValue(sid, out var md) ? md : "normal";
         if (!_sessions.TryGetValue(sid, out var history))
         {
             history = new List<AgentMessage>();
@@ -504,7 +782,7 @@ public sealed partial class Agent
         // 没打完就留着（用户说「继续」时模型能接着往下走，不用重建清单）。
         if (_todos.TryGetValue(sid, out var prevTodos) && prevTodos.Count > 0 && prevTodos.All(t => t.IsDone))
         {
-            _todos.Remove(sid);
+            _todos.TryRemove(sid, out _);
             TodoChanged?.Invoke(sid, Array.Empty<TodoItem>());
         }
         // 做扩展往往要连着好几轮（写清单 → 写脚本 → 打包 → 修 bug），
@@ -598,7 +876,7 @@ public sealed partial class Agent
         bool searched = false;
         // 勾了「启用本地 Ollama 模型」时，界面上的模型名还是云端那个，用户根本看不出回答是小模型给的。
         // 没填 Key 时也一样：auto 会直接落到本机模型。这两种都要在会话开头明说一次。
-        if (_localNoticed.Add(sid))
+        if (_localNoticed.TryAdd(sid, 0))
         {
             if (Backend == "llm" && _api.Configured)
                 StatusNote?.Invoke(sid,
@@ -618,6 +896,10 @@ public sealed partial class Agent
                 LastRunStopped = true;
                 return "（已停止）";
             }
+
+            // 引导会话：把用户在运行中发来的引导并进历史。放在 turn 开头，
+            // 模型下一次调用就能看到；不取消 CancellationToken，所以当前任务不被打断。
+            DrainGuidance(sid, history);
 
             // 本地自训练模式（非 chat）：用启发式识别工具指令并直接执行，让模型也能真正干活
             if (Backend == "local" && history.Count > 0 && history[^1].Role == "user" &&
@@ -669,14 +951,25 @@ public sealed partial class Agent
             // 决策阶段：模型只输出 JSON 或「完成」，不流式。
             TryCompact(sid, history);
 
+            _traceTurn = turn;
             _chatToolMode = useDecision && RunMode == "chat";
+            _nativeCallsBySid.TryRemove(sid, out _);   // 新一轮：先把上一轮的工具调用快照清掉
+            var llmWatch = Stopwatch.StartNew();
             string? reply = useDecision
-                ? await CallLlmForDecisionAsync(history, ct, injectedSkills)
+                ? await CallLlmForDecisionAsync(history, ct, injectedSkills, sink)
                 : await CallLlmAsync(history, ct, sink, injectedSkills);
-            Log($"RunLoop 回复长度={reply?.Length ?? 0} 已流式显示={streamed} 原生调用={_api.ToolCalls.Count}");
+            llmWatch.Stop();
+            var flowCalls0 = _nativeCallsBySid.TryGetValue(sid, out var fc0) ? fc0 : null;
+            Log($"RunLoop 回复长度={reply?.Length ?? 0} 已流式显示={streamed} 原生调用={flowCalls0?.Count ?? 0}");
+            Traces?.Write(sid, turn, "llm", useDecision ? "决策阶段" : "回答阶段", LastModel,
+                          llmWatch.ElapsedMilliseconds,
+                          !string.IsNullOrWhiteSpace(reply) || (flowCalls0?.Count ?? 0) > 0,
+                          reply?.Length ?? 0,
+                          _api.LastError ?? "");
             // 原生工具调用：模型可能一口气发好几个，先快照下来（后面还会再调接口，状态会被清空）
-            var nativeCalls = ReplyEngine == "api" && _api.ToolCalls.Count > 0
-                ? _api.ToolCalls.Select(c => new ApiToolCall { Id = c.Id, Name = c.Name, Arguments = c.Arguments }).ToList()
+            // 用本会话的快照，不读共享的 _api.ToolCalls —— 否则另一个对话的调用会串进来
+            var nativeCalls = ReplyEngine == "api" && flowCalls0 is { Count: > 0 }
+                ? flowCalls0
                 : new List<ApiToolCall>();
             bool hasNativeCalls = nativeCalls.Count > 0;
             if (ct.IsCancellationRequested)
@@ -717,7 +1010,10 @@ public sealed partial class Agent
                     : timedOut
                     ? "服务器繁忙：等太久没等到回复，已经中断。稍后重试；对话太长的话先「新对话」把上下文切短。"
                     : rateLimited
-                    ? "服务器繁忙：当前访问量过大被限流，稍后重试；也可以把 AI 助手模式切到「本地（自训练）」/「大模型 1.5B」先顶着。"
+                    ? (LastBusyRetries > 0
+                        ? $"服务器繁忙：已在后台自动重试 {LastBusyRetries} 次仍然被限流，先歇一分钟再发；" +
+                          "也可以把 AI 助手模式切到「本地（自训练）」/「大模型 1.5B」先顶着。"
+                        : "服务器繁忙：当前访问量过大被限流，稍后重试；也可以把 AI 助手模式切到「本地（自训练）」/「大模型 1.5B」先顶着。")
                     : emptyReply
                     ? "服务器繁忙：网关这次没有返回内容，稍后重试。连续出现就换一个模型或线路。"
                     : misconfigured
@@ -950,10 +1246,21 @@ public sealed partial class Agent
                 _lastImagePath = null;
                 _lastVideoPath = null;
                 ToolStarted?.Invoke(sid, call.Name);
+                // 同名同参的连续重复调用：第 3 次起不再执行，直接把「已经做过」告诉模型
+                string sig = call.Name + "\u0001" +
+                             (call.Args.ValueKind == JsonValueKind.Undefined ? "{}" : call.Args.GetRawText());
+                int repeat;
+                lock (_toolRepeat)
+                {
+                    repeat = _toolRepeat.TryGetValue(sid, out var prev) && prev.Sig == sig ? prev.Count + 1 : 1;
+                    _toolRepeat[sid] = (sig, repeat);
+                }
                 string result;
                 try
                 {
-                    result = await ExecuteToolAsync(call.Name, call.Args, sid, ct);
+                    result = repeat >= 3
+                        ? $"「{call.Name}」用完全相同的参数已经执行过 {repeat - 1} 次，结果不会变。不要再重复调用，直接根据已有结果回答用户。"
+                        : await ExecuteToolAsync(call.Name, call.Args, sid, ct);
                 }
                 catch (OperationCanceledException)
                 {
@@ -1104,10 +1411,14 @@ public sealed partial class Agent
         "- 深度研究：参数 {\"主题\":\"研究主题\",\"深度\":1-3}。多轮子查询搜索 + 抓取多个网页正文 + 汇总成一份带来源的 Markdown 研究报告（自动保存到本地，返回文件路径）；用户说「深度研究 / 调研 / 全面了解 / 整理一份报告」时用它。\n" +
         "- 抓取网页：参数 {\"网址\":\"https://...\"}。用内置爬虫下载网页并提取正文文本（自动去标签、限长），同时渲染一张页面截图，用于阅读搜索结果指向的文章、新闻、价格页等。\n" +
         "- 渲染图片：参数 {\"网址\":\"https://...\"} 或 {\"HTML\":\"<html>…\"}，可选 {\"宽度\":1280,\"高度\":1600,\"输出\":\"路径\"}。用本机浏览器无头渲染成 PNG，返回图片路径；页面是靠 JS 画出来的（图表、Canvas、单页应用）时用它，再用「看图」读内容。\n" +
+        "- 设计稿：参数 {\"名称\":\"登录页\",\"HTML\":\"完整页面源码\",\"尺寸\":\"桌面 / 手机 / 海报 / 方图 / 长图 / 1080x1440\",\"备注\":\"这次改了什么\"}。把 HTML 存成版本化文件、渲染成 PNG 预览，并登记到界面的「设计稿」面板；同名自动递增版本（v1、v2…），便于迭代对比。用户要页面/界面/海报/封面/视觉稿时**用它**，不要只把 HTML 贴在回复里。\n" +
         "- 打开文件：参数 {\"路径\":\"绝对路径\"}。用系统默认程序打开本地文件（文档/图片/网页/媒体等）；" +
         "可执行文件/脚本也能打开（等于把它运行起来），work 模式下系统会先找用户确认，别自作主张反复调用。\n" +
         "- 读取文件：参数 {\"路径\":\"绝对路径\"}。读取文本文件内容。\n" +
-        "- 写入文件：参数 {\"路径\":\"绝对路径\",\"内容\":\"要写入的内容\"}。写入或覆盖文本文件。\n" +
+        "- 写入文件：参数 {\"路径\":\"绝对路径\",\"内容\":\"要写入的内容\"}。写入或覆盖文本文件。" +
+        "覆盖一个已存在的文件前必须先「读取文件」看过它；确实要整段重写时加 \"覆盖\":true。\n" +
+        "- 检查点：参数 {\"操作\":\"列表|回退|清理\",\"序号\":N}。每次覆盖/新建文件前系统已自动留了快照，" +
+        "写坏了、改错方向了就用它退回（不填序号=最近一格）。回退本身也会留一格，退错了还能再退回来。\n" +
         "- 记住：参数 {\"内容\":\"要记住的事实或用户偏好\"}。把重要信息写入长期记忆（跨会话有效），之后任何对话都能用到。\n" +
         "- 删除记忆：参数 {\"序号\":1}。删除系统提示词【长期记忆】里对应序号的一条记忆。\n" +
         "- 拆分任务：参数 {\"tasks\":[{\"role\":\"角色名（如 前端开发）\",\"task\":\"这一路要独立完成的具体任务\"}]}。" +
@@ -1118,7 +1429,9 @@ public sealed partial class Agent
         "规则：\n" +
         "1. 需要工具就发起工具调用；收到工具结果后继续思考，直到能给出最终回答。\n" +
         "2. 最终回答用普通中文文本，简洁、直接、专业，不要输出 JSON。\n" +
-        "3. 运行命令要安全、可逆；写文件前先说明要写什么；路径必须使用绝对路径。\n" +
+        "3. 运行命令要安全、可逆；写文件前先说明要写什么；路径必须使用绝对路径。" +
+        "改一个已存在的文件之前，先「读取文件」看原文再写 —— 整体覆盖是会把原文抹掉的，你没读过就不知道抹了什么。" +
+        "写完发现改错了，用「检查点」退回到写之前，不要在错的基础上继续改。\n" +
         "4. 遇到现有工具做不了、或做起来很麻烦的任务（批量处理、解析、转换、抓取、计算、自动化、文件操作等），" +
         "优先用「运行Python脚本」写 Python 3 脚本解决：根据返回的报错修改代码重跑，直到成功。" +
         "脚本会自动选择本机 Python 3（注意系统默认 python 可能是 2.7，不要依赖它）。\n" +
@@ -1126,11 +1439,15 @@ public sealed partial class Agent
         "6. 写代码 / 做网页 / 做项目时需要图片素材（图标、Logo、横幅、占位图、插图、配图等）时，用「生成图片」工具生成真实图片并引用本地路径，不要跳过、不要用手写 SVG 或纯色占位代替。\n" +
         "7. 工具执行失败、超时或被停止时：如实告知用户发生了什么并询问下一步；严禁调用无关工具、严禁假装任务已完成、严禁用「好的，我明白了」之类的通用话术敷衍。\n" +
         "8. 用户要求搜索、查价格、查资料、找最新信息时，必须用「网络搜索」工具（需要系统调研、写报告时用「深度研究」）；搜到链接后如需原文，用「抓取网页」读取；严禁用 curl / wget / Invoke-WebRequest 等命令行代替（会触发拦截并导致失败）。\n" +
-        "9. 工具选择指南：搜索/查价格/查资料/找最新信息→「网络搜索」；要系统调研/写报告→「深度研究」；阅读搜索结果的具体页面→「抓取网页」；执行命令/系统操作→「运行命令」；写代码跑脚本→「运行Python脚本」或「写入文件」；生成图片→「生成图片」；生成视频/动画→「生成视频」；做 3D 模型/导出 GLB→「Blender」；看 GitHub 仓库或 issue→「GitHub」；看图片→「看图」；读写文件→「读取文件/写入文件」；用默认程序打开文件→「打开文件」；任务可以拆成几块互相独立的活→「拆分任务」。\n" +
+        "9. 工具选择指南：搜索/查价格/查资料/找最新信息→「网络搜索」；要系统调研/写报告→「深度研究」；阅读搜索结果的具体页面→「抓取网页」；执行命令/系统操作→「运行命令」；写代码跑脚本→「运行Python脚本」或「写入文件」；生成图片→「生成图片」；生成视频/动画→「生成视频」；做 3D 模型/导出 GLB→「Blender」；看 GitHub 仓库或 issue→「GitHub」；看图片→「看图」；读写文件→「读取文件/写入文件」；改坏了要撤回→「检查点」；用默认程序打开文件→「打开文件」；任务可以拆成几块互相独立的活→「拆分任务」；要一段成稿/百科式知识/让百度出一张图，且不想花接口额度→「文心助手」（后台浏览器，不用 Key；它看不到我们的对话，问题要自带背景）。\n" +
         "10. 最终回答必须是纯文本中文，禁止输出任何 JSON、代码块或结构化片段。\n" +
         "11. 用户提到重要事实、偏好、要求（比如称呼、习惯、项目约定、不想要什么）时，用「记住」工具保存；保存后告知用户已记住。\n" +
         "12. 当【已安装技能】里出现与你任务匹配的技能时，必须真正执行技能：按说明调用「运行Python脚本」「写入文件」「运行命令」「生成图片」等工具，把产物（PPT/文档/网页/脚本等）真实生成到磁盘，并在最终回复里给出完整本地路径；严禁只讲解步骤、只描述怎么做、或假装已完成。" +
-        "13. 思考 / 推理过程也必须用简体中文，禁止用英文思考；思考内容界面会单独折叠展示，不要写进正文。";
+        "13. 思考 / 推理过程也必须用简体中文，禁止用英文思考；思考内容界面会单独折叠展示，不要写进正文。\n" +
+        "14. 凡涉及「deepsleep 自身」的规格拿不准时——工具参数名、工作流连线口、设置项在哪、报错原因、扩展格式——先调「查知识库」拿到原文再答，" +
+        "严禁凭印象编字段名、参数值和路径。动手做多模态/视频/剪辑/改本机代码之前，先查《干活纪律与硬红线》，照里面的规矩来。\n" +
+        "15. 三类动作不要自作主张：**花额度的**（生成图片/视频、调付费接口）、**不可逆的**（删文件、覆盖、清空）、" +
+        "**对外发布的**（GitHub Release、Gitee 附件、打 tag、git push、官网替换、上传安装包）——先说明或先问，等用户明确同意。";
 
     /// <summary>工具决策阶段的协议：软件先发这条指令，模型这一轮只准输出 JSON， 正文放到「完成」的 回答 字段里；</summary>
     /// <summary>用户是不是要做扩展（工具/皮肤）。命中就把完整格式规范灌进系统提示词。</summary>
@@ -1251,6 +1568,7 @@ public sealed partial class Agent
             "用户安装的自定义工具按下面清单直接按名字调用。\n" +
             "失败/超时/停止时如实说明，禁止假装完成、乱调无关工具或用通用话术敷衍。\n" +
             "用户提供重要事实/偏好时用「记住」保存，用户要求删除某条记忆时用「删除记忆」。\n" +
+            "三类动作不要自作主张：花额度的（生成图片/视频）、不可逆的（删除/覆盖/清空）、对外发布的（Release/tag/push/官网上传）——先说明或先问。\n" +
             "极速模式不查阅知识库：关于 deepsleep 自身规格的问题，按当前提示词里已有的信息作答；需要完整规范时提示用户关闭极速模式。";
     }
 
@@ -1264,9 +1582,15 @@ public sealed partial class Agent
             : RunMode switch
             {
                 "chat" => _chatToolMode ? ChatToolSystemPrompt : ChatSystemPrompt,
+                "plan" => SystemPrompt + "\n\n当前是 plan（只规划）模式：只读。读文件、搜索、抓网页、查知识库随便用，" +
+                          "但写入 / 改文件 / 删除 / 跑命令 / 发布这些工具都被硬拦住了，调了也会被拒绝。" +
+                          "先把现状查清楚，再给出一份能直接执行的方案（改哪些文件、怎么改、怎么验证），" +
+                          "等用户切到 work 或 boom 再动手。不要反复尝试被拦下的工具。",
                 "boom" => SystemPrompt + "\n\n当前是 boom（爆破）模式：你可以直接执行任何命令和文件操作，无需请求用户确认。",
                 _ => SystemPrompt + "\n\n当前是 work 模式：所有本地文件读写、打开、自动保存、生成物、扩展、脚本和命令都按能力类别请求授权，批准后该会话内该类权限有效 1 小时。未批准不可执行。",
             };
+        // 设计模式：专用人设 + 出稿工作流叠在前面，授权规则仍沿用 work / boom
+        if (InDesignMode && RunMode != "chat") prompt = DesignSystemPrompt + "\n" + prompt;
         return prompt + CommonTail(phase);
     }
 
@@ -1349,20 +1673,22 @@ public sealed partial class Agent
 
     /// <summary>阶段一：工具决策。把模型这一轮的输出当控制通道——只收 JSON，不流式、不进气泡。</summary>
     private async Task<string?> CallLlmForDecisionAsync(List<AgentMessage> history, CancellationToken ct,
-                                                        HashSet<string>? injectedSkills)
+                                                        HashSet<string>? injectedSkills,
+                                                        Action<string>? onDelta = null)
     {
         if (MaxConcurrentCalls > 0)
         {
             _callGate ??= new SemaphoreSlim(MaxConcurrentCalls, MaxConcurrentCalls);
             await _callGate.WaitAsync(ct);
-            try { return await DecisionInnerAsync(history, ct, injectedSkills); }
+            try { return await DecisionInnerAsync(history, ct, injectedSkills, onDelta); }
             finally { _callGate.Release(); }
         }
-        return await DecisionInnerAsync(history, ct, injectedSkills);
+        return await DecisionInnerAsync(history, ct, injectedSkills, onDelta);
     }
 
     private async Task<string?> DecisionInnerAsync(List<AgentMessage> history, CancellationToken ct,
-                                                   HashSet<string>? injectedSkills)
+                                                   HashSet<string>? injectedSkills,
+                                                   Action<string>? onDelta = null)
     {
         var msgs = await PrepareModelMessagesAsync(history, ct);
         // 优先原生：把工具按接口协议交给模型，模型直接发起调用（一轮可多个）；不支持时自动退回文本 JSON
@@ -1380,7 +1706,53 @@ public sealed partial class Agent
         string sys = SystemPromptForMode("decision") + BuildSkillsPrompt(history, injectedSkills) + ToolDecisionPrompt(native);
         // 决策这一轮也会被 max_tokens 截断（模型一口气把整个文件内容塞进参数里就会）：
         // 截断后 JSON 只剩半截、工具根本执行不了，所以这里同样自动续写拼回完整调用。
-        return await CallOnceAutoContinueAsync(sys, msgs, ct, null, emitReasoning: true, tools);
+        // 原生 function calling 时正文就是自然语言（"我先读一下这个文件"），可以安全流式；
+        // 文本 JSON 协议下正文可能是 {"tool_call":...}，流式出去会闪一串 JSON，只在原生模式放行。
+        // 文本 JSON 协议下正文可能就是 {"tool_call":...}，不能直接流出去闪用户一脸花括号；
+        // 但完全静默又像是卡死 —— 所以分两段：前面那行中文说明照常实时显示，
+        // 一旦开始吐工具 JSON，就只报进度（「工具调用准备中…… N 字」）。
+        Action<string>? stream = native ? onDelta : WrapTextDecision(onDelta);
+        return await CallOnceAutoContinueAsync(sys, msgs, ct, stream, emitReasoning: true, tools);
+    }
+
+    /// <summary>
+    /// 文本 JSON 协议的决策流：说人话的部分照常显示，工具 JSON 只报字数。
+    /// </summary>
+    private Action<string>? WrapTextDecision(Action<string>? onDelta)
+    {
+        if (onDelta == null) return null;
+        var acc = new StringBuilder();
+        bool preparing = false;
+        long lastAt = 0;
+        int lastLen = 0;
+        int sid = _currentSid;
+        return d =>
+        {
+            acc.Append(d);
+            string all = acc.ToString();
+            if (!preparing)
+            {
+                if (!LooksLikeToolPayload(all)) { onDelta(d); return; }
+                preparing = true;   // 从这里开始不再把原文推给界面
+            }
+            long now = Environment.TickCount64;
+            int n = all.Length;
+            if (now - lastAt < 120 && n - lastLen < 30) return;   // 节流：别为每个字刷一次界面
+            lastAt = now; lastLen = n;
+            ToolPreparing?.Invoke(sid, n);
+        };
+    }
+
+    /// <summary>这段输出是不是已经在写工具调用（而不是自然语言）。</summary>
+    private static bool LooksLikeToolPayload(string t)
+    {
+        string s = t.TrimStart();
+        if (s.Length == 0) return false;
+        if (s[0] == '{' || s[0] == '[') return true;
+        if (s.Contains("\"tool_call\"", StringComparison.Ordinal) ||
+            s.Contains("\"tool_calls\"", StringComparison.Ordinal)) return true;
+        return s.Contains("DSML", StringComparison.Ordinal) ||
+               s.Contains("invoke name=\"", StringComparison.Ordinal);
     }
 
     /// <summary>阶段三：生成最终回复。工具结果已经在 history 里，这一轮流式产出自然语言回答。</summary>
@@ -1609,7 +1981,7 @@ public sealed partial class Agent
         {
             if (string.IsNullOrEmpty(text) || ct.IsCancellationRequested || !_api.LastTruncated) break;
             // 这一轮是「调工具」而不是「写长文」：参数被截断该让模型重发调用，续写半截参数只会更糟
-            if (_api.ToolCalls.Count > 0) break;
+            if ((_nativeCallsBySid.TryGetValue(_currentSid, out var fc1) ? fc1.Count : 0) > 0) break;
             Log($"回复被长度上限截断，自动续写第 {i + 1} 次（已 {text.Length} 字）");
             msgs.Add(new ApiMsg("assistant", text.StartsWith("IMG|", StringComparison.Ordinal) ? " " + text : text));
             msgs.Add(new ApiMsg("user", ContinueHint));
@@ -1632,9 +2004,29 @@ public sealed partial class Agent
         return more;
     }
 
+    /// <summary>
+    /// 同一时刻只让一个对话在调模型。
+    /// ApiClient / OllamaClient 是**实例级共享状态**（ToolCalls、LastError、IdleAborted、
+    /// Reasoning、EmptyReply…）。两个对话并发跑时，后发起的那次会把前一次的中间状态清掉/覆盖，
+    /// 表现就是「A 的回复里冒出 B 的工具结果和思考内容」——用户反馈的「不同对话消息串在一起」。
+    /// 串行化只影响「同时在跑的两个对话」：单对话、后台跑完再看都不受影响。
+    /// </summary>
+    private async Task<string?> CallOnceAsync(string system,
+        List<ApiMsg> msgs, CancellationToken ct, Action<string>? onDelta,
+        bool emitReasoning = false, List<ApiTool>? tools = null)
+    {
+        await _llmGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await CallOnceCoreAsync(system, msgs, ct, onDelta, emitReasoning, tools)
+                .ConfigureAwait(false);
+        }
+        finally { _llmGate.Release(); }
+    }
+
     /// <summary>单次 LLM 调用（不跑工具循环）：按后端选择 API / Ollama，429 自动退避重试。</summary>
     /// <param name="tools">原生工具定义（只给决策阶段；给了就优先走 function calling）。</param>
-    private async Task<string?> CallOnceAsync(string system,
+    private async Task<string?> CallOnceCoreAsync(string system,
         List<ApiMsg> msgs, CancellationToken ct, Action<string>? onDelta,
         bool emitReasoning = false, List<ApiTool>? tools = null)
     {
@@ -1681,7 +2073,11 @@ public sealed partial class Agent
             int budget = 8192;
             bool offThinking = false;      // 只在重试时置位
             bool budgetRetried = false;
-            for (int attempt = 0; attempt < 3; attempt++)
+            // 「服务器繁忙」类瞬时故障：最多自动重试 5 次（每次都在界面上报进度），5 次还不行才报错。
+            const int MaxBusyRetries = 5;
+            int busyTries = 0;
+            _lastBusyRetries = 0;
+            for (int attempt = 0; attempt < MaxBusyRetries + 4; attempt++)
             {
                 bool any = false;
                 _api.EmptyReply = false;
@@ -1702,28 +2098,30 @@ public sealed partial class Agent
                     }
                     : null;
                 string? reply = null;
-                if (Streaming && onDelta != null)
-                {
-                    // 思考内容也走流式：边生成边推给界面，而不是等整轮结束才一次性出现
-                    // idleSeconds=30：30 秒一个字节都不来就掐掉重发（已经吐出来的部分会保留并续写）
-                    reply = await _api.ChatStreamAsync(system, msgs, sink, ct: ct,
-                        onReasoning: emitReasoning
-                            ? t => ReasoningStreaming?.Invoke(_currentSid, t)
-                            : null,
-                        idleSeconds: 30, maxResumes: 3,
-                        onStatus: t => StatusNote?.Invoke(_currentSid, t),
-                        maxOut: budget, noThinking: offThinking, tools: tools);
-                    // 流式不支持/失败（非限流、非取消）→ 回退普通请求，保证能出话。但如果刚才已经被看门狗自动恢复过几轮，再补一次普通请求就是让用户再干等一轮，
-                    // 这时直接把「无响应」如实报出去。
-                    if (string.IsNullOrEmpty(reply) && _api.ToolCalls.Count == 0 && !ct.IsCancellationRequested &&
-                        !IsRateLimit(_api.LastError) && !_api.IdleAborted)
-                        reply = await _api.ChatAsync(system, msgs, ct: ct, maxOut: budget, noThinking: offThinking, tools: tools);
-                }
-                else
-                {
+                // 一律走流式：上游对同步请求基本不给上下文缓存，每轮都按全量输入计费（Claude 尤其明显）。
+                // 界面不需要逐字刷的时候（子智能体、后台会话）给空回调，只把最终文本收回来即可。
+                // 思考内容也走流式：边生成边推给界面，而不是等整轮结束才一次性出现
+                // idleSeconds=75：一个字节都不来就掐掉重发（已经吐出来的部分会保留并续写）。
+                // 以前是 30 秒——深度思考模型思考完到正文首字之间经常就超过 30 秒，
+                // 会被误判成卡死、暂停重发，用户看到的就是「突然暂停一下」。
+                reply = await _api.ChatStreamAsync(system, msgs, sink ?? NoopDelta, ct: ct,
+                    onReasoning: emitReasoning
+                        ? t => ReasoningStreaming?.Invoke(_currentSid, t)
+                        : null,
+                    idleSeconds: 75, maxResumes: 3,
+                    onStatus: t => StatusNote?.Invoke(_currentSid, t),
+                    maxOut: budget, noThinking: offThinking, tools: tools);
+                // 极少数线路不支持流式（直接报错、一个字都没有）→ 退回普通请求兜底。但如果刚才已经被看门狗自动恢复过几轮，
+                // 再补一次普通请求就是让用户再干等一轮，这时直接把「无响应」如实报出去。
+                if (string.IsNullOrEmpty(reply) && _api.ToolCalls.Count == 0 && !ct.IsCancellationRequested &&
+                    !IsTransient(_api.LastError) && !_api.IdleAborted)
                     reply = await _api.ChatAsync(system, msgs, ct: ct, maxOut: budget, noThinking: offThinking, tools: tools);
-                }
                 Log($"API 回复长度={reply?.Length ?? 0} 流式增量={any} 超时={_api.TimeoutHit} 原生工具={_api.ToolCalls.Count} LastError={_api.LastError}");
+                // 工具调用先在本流程内快照一份：_api.ToolCalls 是共享列表，
+                // 出了闸门随时可能被另一个对话的下一轮清空（这是「消息串到一起」的另一个来源）。
+                _nativeCallsBySid[_currentSid] = _api.ToolCalls
+                    .Select(c => new ApiToolCall { Id = c.Id, Name = c.Name, Arguments = c.Arguments })
+                    .ToList();
                 // 这一轮接口用量（有的网关不给 usage，那就只更新工具通道）
                 RecordApiUsage(_currentSid);
                 // 这一轮模型没写正文、只发起了工具调用：算成功（reply 给空串，上层看 ToolCalls）
@@ -1765,8 +2163,15 @@ public sealed partial class Agent
                     Log($"输出预算被思考吃光（思考 token={_api.LastReasoningTokens}），重试 关思考={offThinking} max_tokens={budget}");
                     continue;
                 }
-                if (!IsRateLimit(_api.LastError) || any) break;
-                await Task.Delay(TimeSpan.FromSeconds(3) * (attempt + 1), ct);
+                if (!IsTransient(_api.LastError) || any) break;
+                if (busyTries >= MaxBusyRetries) break;
+                busyTries++;
+                _lastBusyRetries = busyTries;
+                // 界面上要看得见：不然「重试成功」和「刚才卡了一下没反应」用户分不出来
+                StatusNote?.Invoke(_currentSid,
+                    $"服务器繁忙，正在自动重试 {busyTries}/{MaxBusyRetries}（{BusyReason(_api.LastError)}）…");
+                Log($"服务器繁忙重试 {busyTries}/{MaxBusyRetries}：{_api.LastError}");
+                await Task.Delay(TimeSpan.FromSeconds(Math.Min(2 * busyTries, 10)), ct);
             }
         }
         // 只要配了接口，这一轮失败就如实报错，不拿本机小模型顶上。
@@ -1841,6 +2246,39 @@ public sealed partial class Agent
             err.Contains("rate limit", StringComparison.OrdinalIgnoreCase) ||
             err.Contains("too many requests", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>
+    /// 「服务器繁忙」类瞬时故障：限流、网关 5xx、上游过载、连接被断。
+    /// 这类重试有意义；401/403/404/400 是配置或请求写错，重试只是让用户多等。
+    /// </summary>
+    private static bool IsTransient(string? err)
+    {
+        if (string.IsNullOrWhiteSpace(err)) return false;
+        if (IsRateLimit(err)) return true;
+        if (err.Contains("401") || err.Contains("403") || err.Contains("404") ||
+            err.Contains("400") || err.Contains("422") || err.Contains("未配置"))
+            return false;
+        return err.Contains("500") || err.Contains("502") || err.Contains("503") ||
+               err.Contains("504") || err.Contains("529") ||
+               err.Contains("overloaded", StringComparison.OrdinalIgnoreCase) ||
+               err.Contains("server error", StringComparison.OrdinalIgnoreCase) ||
+               err.Contains("繁忙") || err.Contains("暂时不可用") ||
+               err.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+               err.Contains("超时") || err.Contains("连接");
+    }
+
+    /// <summary>重试提示里那句「因为什么」，尽量短，只说人话。</summary>
+    private static string BusyReason(string? err)
+    {
+        if (string.IsNullOrWhiteSpace(err)) return "没有返回内容";
+        if (IsRateLimit(err)) return "限流";
+        if (err.Contains("502") || err.Contains("503") || err.Contains("504")) return "网关等不到上游";
+        if (err.Contains("529") || err.Contains("overloaded", StringComparison.OrdinalIgnoreCase)) return "上游过载";
+        if (err.Contains("500")) return "服务器内部错误";
+        if (err.Contains("超时") || err.Contains("timed out", StringComparison.OrdinalIgnoreCase)) return "等待超时";
+        if (err.Contains("连接")) return "连接中断";
+        return "服务器繁忙";
+    }
+
     /// <summary>把本地自训练模型输出规范化：清理重复标点、悬空连接符，让回复更通顺。</summary>
     private static string NormalizeLocalReply(string text)
     {
@@ -1883,7 +2321,9 @@ public sealed partial class Agent
         string path = Path.Combine(dir, GuessCodeFileName(history, lang, ext));
         if (!await AuthorizeCapabilityAsync(sid, CapabilityWrite, $"自动保存代码：{path}\n{Preview(code, 300)}", ct))
             return "未获得文件写入授权，代码未保存。";
-        string result = WriteFileTool(Obj(("路径", path), ("内容", code)));
+        // 这是兜底落盘（用户已经授权写这个路径），文件名是按对话猜的、可能覆盖同名旧文件，
+        // 所以带「覆盖」直接写；检查点照样会留，误覆盖了能退。
+        string result = WriteFileTool(Obj(("路径", path), ("内容", code), ("覆盖", "true")), sid);
         if (!result.StartsWith("已写入：", StringComparison.Ordinal)) return result;
         history.Add(new AgentMessage
         {
@@ -2129,9 +2569,10 @@ public sealed partial class Agent
     }
 
     /// <summary>判断文本是否是 JSON / 结构化片段（最终回答不应是 JSON）。</summary>
-    private static bool LooksLikeJson(string text)
+    private static bool LooksLikeJson(string? text)
     {
-        string t = text.TrimStart();
+        // 上游可能把 null 传进来（流被中断时 delta 为 null）：TrimStart 直接就是 NRE
+        string t = (text ?? "").TrimStart();
         if (!t.StartsWith('{') && !t.StartsWith('[')) return false;
         try
         {
@@ -2339,9 +2780,11 @@ public sealed partial class Agent
     public static readonly string[] ToolNames =    {
         ToolRunCommand, ToolPython, ToolWriteFile, ToolReadFile, ToolOpenFile,
         ToolSearch, ToolResearch, ToolFetch, ToolRender, ToolImage, ToolVideo, ToolVision,
+        ToolSpeak, ToolListen,
         ToolBlender, ToolGitHub,
         ToolRemember, ToolForget, ToolInstallExt, ToolMakeExt, ToolComputer,
-        ToolSplit, ToolKnowledge, ToolTodo,
+        ToolSplit, ToolKnowledge, ToolTodo, ToolDesign, ToolWorkflow, ToolCheckpoint, ToolWenxin,
+        ToolLocalAi,
     };
 
     // ── 原生工具调用（function calling）────────────────────────────────────────
@@ -2358,7 +2801,7 @@ public sealed partial class Agent
 {"type":"object","properties":{"代码":{"type":"string","description":"Python 3 源码"},"工作目录":{"type":"string","description":"可选，绝对路径"}},"required":["代码"]}
 """;
     private const string SchemaWriteFile = """
-{"type":"object","properties":{"路径":{"type":"string","description":"绝对路径"},"内容":{"type":"string","description":"要写入的完整文本"}},"required":["路径","内容"]}
+{"type":"object","properties":{"路径":{"type":"string","description":"绝对路径"},"内容":{"type":"string","description":"要写入的完整文本"},"覆盖":{"type":"boolean","description":"可选。目标文件已存在、本次会话又没读过时，必须显式传 true 才允许整段覆盖；否则会要求你先读原文"}},"required":["路径","内容"]}
 """;
     private const string SchemaReadFile = """
 {"type":"object","properties":{"路径":{"type":"string","description":"绝对路径"}},"required":["路径"]}
@@ -2378,11 +2821,23 @@ public sealed partial class Agent
     private const string SchemaRender = """
 {"type":"object","properties":{"网址":{"type":"string"},"HTML":{"type":"string","description":"直接渲染一段 HTML"},"宽度":{"type":"integer"},"高度":{"type":"integer"},"输出":{"type":"string","description":"可选，PNG 保存路径"}}}
 """;
+    private const string SchemaDesign = """
+{"type":"object","properties":{"名称":{"type":"string","description":"设计稿名字，如「登录页 v1」，同名会递增版本"},"HTML":{"type":"string","description":"完整可渲染的 HTML（含内联 CSS；可用外链字体/图片）"},"尺寸":{"type":"string","description":"预设：桌面 1440x900 / 手机 390x844 / 海报 1080x1440 / 方图 1080x1080 / 长图 1080x2400；也可写 宽x高"},"备注":{"type":"string","description":"这次改了什么，一句话"}},"required":["名称","HTML"]}
+""";
+    private const string SchemaWorkflow = """
+{"type":"object","properties":{"操作":{"type":"string","enum":["布置","清空","运行","导出"],"description":"默认布置：只摆节点和连线，不渲染；清空：清掉当前工作流；运行：调视频接口生成片段（花额度）；导出：只做剪辑合成，不调视频接口，缺镜头会失败——这两步都该由用户自己点"},"名称":{"type":"string","description":"工作流名字，如「海边日落 15s」；不填沿用当前画布"},"节点":{"type":"array","description":"要摆的节点，按顺序给。类型：脚本(文字提示词) / 图片(首帧参考图) / 视频(生成镜头) / 素材(本地视频或图片，按连线顺序剪进成片) / 代码(代码动画，写 Python 画帧，本地渲染成片段，不要 Key) / 成片(汇总导出)","items":{"type":"object","properties":{"类型":{"type":"string","enum":["脚本","图片","视频","素材","代码","成片"]},"文本":{"type":"string","description":"脚本节点正文"},"提示词":{"type":"string","description":"视频节点提示词，留空则取上游脚本"},"图片":{"type":"string","description":"图片节点的本地绝对路径"},"素材":{"type":"string","description":"本地视频/图片绝对路径。素材节点用它选素材；视频节点给了就直接把这段本地文件当素材用，不调接口、不要 Key"},"代码":{"type":"string","description":"代码动画节点的 Python 脚本：import dsanim 后用 dsanim.run(draw) 画帧，脚本里别自己编码 mp4"},"渲染命令":{"type":"string","description":"代码动画的第二种做法：任何能在命令行跑出画面的命令（node / python / 自带渲染器都行）。占位符 {out} 输出 mp4、{frames} 帧目录、{dir} 工作区、{from} 起始秒、{dur} 时长、{fps}、{w}、{h}；填了就按命令走，不要 Key"},"入口":{"type":"string","description":"代码动画的第三种做法：HTML / three.js 场景入口文件绝对路径；页面暴露 seekTo(t)+getCanvasDataURL() 就能逐帧渲染成片段，不要 Key"},"比例":{"type":"string","description":"16:9 / 9:16 / 1:1 / 4:3 / 3:4"},"时长":{"type":"integer","description":"视频节点 5 或 10 秒；素材是图片时表示停留秒数，默认 3；代码动画默认 5"},"模型":{"type":"string","description":"留空用设置里的视频模型"},"x":{"type":"number","description":"可选画布坐标，不给就自动排版"},"y":{"type":"number"}},"required":["类型"]}},"连线":{"type":"array","description":"节点之间怎么接；从 / 到 是上面「节点」数组的下标（从 0 开始）","items":{"type":"object","properties":{"从":{"type":"integer"},"到":{"type":"integer"},"口":{"type":"string","enum":["提示词","首帧","视频"],"description":"接到目标的哪个输入口：脚本→提示词（视频 / 代码动画都能接）、图片/图片素材→首帧、视频/素材/代码动画→成片"}},"required":["从","到"]}}},"required":["操作"]}
+""";
     private const string SchemaImage = """
 {"type":"object","properties":{"提示词":{"type":"string","description":"详细的画面描述"},"尺寸":{"type":"string","description":"可选 1024x1024 / 768x1344 / 1344x768"}},"required":["提示词"]}
 """;
     private const string SchemaVideo = """
 {"type":"object","properties":{"提示词":{"type":"string","description":"详细的画面描述"},"尺寸":{"type":"string","description":"可选 1920x1080 / 1280x960 / 1024x1024"}},"required":["提示词"]}
+""";
+    private const string SchemaSpeak = """
+{"type":"object","properties":{"文本":{"type":"string","description":"要念出来的文字；口语化，别塞代码块、表格或长链接"},"音色":{"type":"string","description":"可选：stella（女声）/ tide（男声）；留空用设置里的"}},"required":["文本"]}
+""";
+    private const string SchemaListen = """
+{"type":"object","properties":{"音频路径":{"type":"string","description":"本地音频文件绝对路径（wav / ogg / mp3，≤8MB、≤120 秒）"}},"required":["音频路径"]}
 """;
     private const string SchemaVision = """
 {"type":"object","properties":{"图片路径":{"type":"string","description":"本地图片绝对路径"},"问题":{"type":"string","description":"可选，要问的问题"}},"required":["图片路径"]}
@@ -2419,6 +2874,17 @@ public sealed partial class Agent
 """;
     private const string SchemaFreeInput = """
 {"type":"object","properties":{"输入":{"type":"string","description":"交给这个工具处理的输入内容"}},"required":["输入"]}
+""";
+    private const string SchemaCheckpoint = """
+{"type":"object","properties":{"操作":{"type":"string","enum":["列表","回退","清理"],"description":"默认列表：看这个会话有哪些检查点；回退：把某个文件还原到指定检查点（不填序号=最近一格）；清理：删掉本会话全部检查点"},"序号":{"type":"integer","description":"回退到第几格（列表里 # 后面的数字）"}}}
+""";
+
+    private const string SchemaWenxin = """
+{"type":"object","properties":{"问题":{"type":"string","description":"要问文心助手的完整问题；它看不到我们的对话，所以要把背景一起写进去"}},"required":["问题"]}
+""";
+
+    private const string SchemaLocalAi = """
+{"type":"object","properties":{"程序":{"type":"string","description":"用哪个本机程序（填配置里的名字，如『豆包 CLI』『Claude Code』）；留空用第一个启用的"},"问题":{"type":"string","description":"要问这个本机程序的完整问题；它看不到我们的对话，所以要把背景、要求一起写清楚"},"工作目录":{"type":"string","description":"可选：在哪个目录里运行（如某个项目路径）；不填用配置里的默认值"}},"required":["问题"]}
 """;
 
     /// <summary>这次决策要不要发原生工具（接口支持、且这条线路没拒过）。</summary>
@@ -2484,10 +2950,28 @@ public sealed partial class Agent
             D("调用文生图模型生成图片并保存到本地，返回路径。用户要画图/配图/图标/海报时用。",
               "Generate an image from a text prompt, save it locally and return the path. Use whenever visuals are needed."),
             SchemaImage);
+        Add("design", ToolDesign,
+            D("产出设计稿：把完整 HTML（含内联 CSS）存成版本化文件，按预设尺寸渲染成 PNG 预览，并登记到「设计稿」面板。做页面/UI/海报/封面时用它，而不是只把 HTML 贴在回复里。同名会递增版本，便于迭代对比。",
+              "Produce a design: save full HTML (inline CSS) as a versioned file, render a PNG preview at a preset size, and register it in the design panel. Use for pages/UI/posters/covers instead of pasting HTML into the reply. Same name bumps the version for iteration."),
+            SchemaDesign);
+        Add("workflow", ToolWorkflow,
+            D("往视频工作流画布上摆节点并连线：脚本（提示词）/ 图片（首帧）/ 视频（生成镜头）/ 成片（汇总导出）。坐标不给就按依赖自动排版。用户说「搭个分镜 / 布置工作流 / 把这段脚本拆成几个镜头」时用；只搭结构，不自动生成（生成由用户点「生成片段」或再调一次 操作=运行）。",
+              "Lay out nodes and edges on the video-workflow canvas: script (prompt) / image (first frame) / video (generate a shot) / output (collect & export). Missing coordinates are auto-laid-out by dependency. Use when the user asks to build a storyboard or workflow; it only builds the graph, it does not spend credits until run."),
+            SchemaWorkflow);
         Add("generate_video", ToolVideo,
             D("调用文生视频模型生成一段短视频（异步，通常 30~120 秒），保存到本地并返回路径。",
               "Generate a short video from a text prompt (async, usually 30-120 s), save it locally and return the path."),
             SchemaVideo);
+        Add("speak", ToolSpeak,
+            D("把一段文字合成为语音并保存成本地音频，返回路径（用户要听、要配音、要做旁白时用）。" +
+              "只用口语化的正文，别把代码块、表格、链接塞进来 —— 那些念出来是噪音。",
+              "Synthesize text into a local audio file and return its path. Use for narration or when the user wants to hear something. " +
+              "Only pass speakable prose, never code blocks, tables or URLs."),
+            SchemaSpeak);
+        Add("listen_audio", ToolListen,
+            D("把本地录音转成文字（语音识别）。用户给了一段录音、或需要听写会议记录时用。",
+              "Transcribe a local audio file to text. Use when the user hands you a recording or asks for a transcript."),
+            SchemaListen);
         Add("view_image", ToolVision,
             D("看本地图片：把图片以 base64 附进模型请求，用当前模型识别内容/读文字/检查截图。",
               "Look at a local image: attaches it inline as base64 to the current model to describe it, read text, or check a screenshot."),
@@ -2533,6 +3017,27 @@ public sealed partial class Agent
               "Maintain the checklist for multi-step work: list the steps before starting, then update status after each one. " +
               "The user sees live progress, and the current list is fed back to you every turn so long tasks never lose track."),
             SchemaTodo);
+        Add("checkpoint", ToolCheckpoint,
+            D("文件检查点：看「写入文件」留下的历史快照，或把某个文件退回到其中一格。写坏了、改错版本、想撤回一次覆盖时用它。" +
+              "每次覆盖/新建文件之前系统都会自动留一格，你不用手动存。",
+              "File checkpoints: list the snapshots taken before each write, or restore a file to one of them. " +
+              "A snapshot is taken automatically before every write, so you never have to save manually."),
+            SchemaCheckpoint);
+        Add("wenxin", ToolWenxin,
+            D("问百度文心助手（网页版）。它在你电脑后台的一个浏览器里运行：不需要 API Key、也不花额度，适合查百科式知识、" +
+              "要一段成稿、或者让百度那边出一张图。它看不到我们这边的对话，所以要把背景和问题一起写清楚。" +
+              "偶尔会撞上「百度安全验证」，那时要让用户点界面上的「打开浏览器处理」手动过一次。",
+              "Ask Baidu's Wenxin assistant through a background browser on this machine. No API key, no token cost. " +
+              "It cannot see our conversation, so include the full context in the question."),
+            SchemaWenxin);
+        Add("local_ai", ToolLocalAi,
+            D("调用你电脑上装的本机 AI 程序（豆包 CLI / Claude Code / Codex / 自己写的脚本）在背后答一次话。" +
+              "适合用它自己的模型/额度/插件做二次处理，或让它读本机项目。它看不到我们的对话，要把背景写清楚。" +
+              "要先用设置 → 本机 AI 把程序加进来。",
+              "Call an AI program installed on this machine (Doubao CLI / Claude Code / Codex / your own script) " +
+              "to answer once in the background. It cannot see our conversation, so include full context. " +
+              "Add the program first in Settings → Local AI."),
+            SchemaLocalAi);
 
         // 用户装的 .dslt 自定义工具：名字转成 ASCII，装不上也没关系（中文名在 GPT/Gemini 上会被拒）
         foreach (var t in _customTools)
@@ -2769,6 +3274,10 @@ public sealed partial class Agent
                 or "web_fetch" or "抓取网页" or "抓网页" or "读取网页" => ToolFetch,
             "screenshot" or "render" or "render_page" or "page_screenshot" or "html2png"
                 or "渲染图片" or "渲染网页" or "网页截图" or "截图" => ToolRender,
+            "design" or "design_draft" or "make_design" or "create_design" or "design_page"
+                or "设计稿" or "出稿" or "做设计" or "设计页面" => ToolDesign,
+            "workflow" or "build_workflow" or "storyboard" or "video_workflow" or "layout_nodes"
+                or "布置节点" or "工作流" or "分镜" or "分镜拆解" or "搭分镜" or "画布节点" => ToolWorkflow,
 
             // 图片
             "generate_image" or "gen_image" or "text_to_image" or "image_gen" or "draw_image"
@@ -2806,6 +3315,18 @@ public sealed partial class Agent
                 or "task_list" or "tasklist" or "checklist" or "plan_steps"
                 or "任务清单" or "待办" or "计划" or "进度" => ToolTodo,
 
+            // 检查点 / 回退
+            "checkpoint" or "checkpoints" or "snapshot" or "restore_file" or "rewind" or "rollback"
+                or "undo" or "revert" or "检查点" or "快照" or "回退" or "撤回" or "撤销" or "恢复文件" => ToolCheckpoint,
+
+            // 文心助手（后台浏览器，不用 Key）
+            "wenxin" or "wenxin_assistant" or "baidu" or "ernie" or "yiyan"
+                or "文心" or "文心一言" or "文心助手" or "百度文心" => ToolWenxin,
+
+            // 本机 AI 程序（背后代理）
+            "local_ai" or "localai" or "local_agent" or "cli_agent" or "doubao_cli" or "claude_code"
+                or "本机 AI" or "本机AI" or "本机助手" or "豆包 CLI" or "豆包" => ToolLocalAi,
+
             _ => null,
         };
         if (mapped != null) return mapped;
@@ -2821,7 +3342,7 @@ public sealed partial class Agent
         return tool switch
         {
             ToolReadFile or ToolVision => new[] { CapabilityRead },
-            ToolWriteFile or ToolImage or ToolVideo => new[] { CapabilityWrite },
+            ToolWriteFile or ToolImage or ToolVideo or ToolDesign or ToolWorkflow => new[] { CapabilityWrite },
             ToolOpenFile => Sandbox.IsExecutableLike(GetArg(args, "路径") ?? "")
                 ? new[] { CapabilityOpen, CapabilityRead, CapabilityWrite, CapabilityCommand }
                 : new[] { CapabilityOpen },
@@ -2829,14 +3350,44 @@ public sealed partial class Agent
             ToolComputer => new[] { CapabilityRead, CapabilityWrite, CapabilityCommand, CapabilityComputer },
             ToolRunCommand or ToolPython or ToolBlender => new[] { CapabilityRead, CapabilityWrite, CapabilityCommand },
             ToolSearch or ToolResearch or ToolFetch or ToolRender or ToolGitHub or ToolRemember or ToolForget
-                or ToolSplit or ToolKnowledge or ToolTodo => Array.Empty<string>(),
+                or ToolKnowledge or ToolTodo or ToolWenxin or ToolLocalAi => Array.Empty<string>(),
+            // 子智能体是按 boom 权限跑的（它们没人给确认），所以拆任务等于要动手：
+            // chat 模式禁、plan 模式也禁，别让它成为绕过模式限制的后门。
+            ToolSplit => new[] { CapabilityWrite, CapabilityCommand },
+            // 检查点：只看清单不需要授权；回退 / 清理会动文件，按写操作走确认
+            ToolCheckpoint => IsCheckpointWrite(args) ? new[] { CapabilityWrite } : Array.Empty<string>(),
             // 自定义工具是本机脚本，未知工具也不能作为安全能力放行。
             _ => new[] { CapabilityRead, CapabilityWrite, CapabilityCommand },
         };
     }
 
+    /// <summary>检查点这次是不是要动文件（回退 / 清理）；只列清单不算写。</summary>
+    private static bool IsCheckpointWrite(JsonElement args)
+    {
+        string op = GetArg(args, "操作") ?? GetArg(args, "action") ?? "";
+        if (string.IsNullOrEmpty(op)) return false;
+        return op.Contains('清') || op.Contains("回退") || op.Contains("恢复") ||
+               op.Contains("撤回") || op.Contains("撤销");
+    }
+
+    /// <summary>
+    /// 当前运行模式允不允许这个工具。
+    /// chat = 只有不碰本机的（搜索/记忆/知识库）；plan = 再加只读（读文件、抓网页、看图），
+    /// 但一个字节都不许写 —— 这就是「先规划、后执行」的硬闸门，不是靠模型自觉；
+    /// work / boom 全放行（work 另外还要过逐次确认）。
+    /// </summary>
     private bool ToolAllowedInMode(string tool, JsonElement args = default)
-        => RunMode != "chat" || ToolCapabilities(tool, args).Count == 0;
+    {
+        if (RunMode == "chat") return ToolCapabilities(tool, args).Count == 0;
+        if (RunMode == "plan")
+        {
+            var caps = ToolCapabilities(tool, args);
+            foreach (string c in caps)
+                if (c != CapabilityRead) return false;
+            return true;
+        }
+        return true;
+    }
 
     public async Task<bool> AuthorizeCapabilityAsync(int sid, string capability, string detail, CancellationToken ct)
     {
@@ -2879,7 +3430,79 @@ public sealed partial class Agent
 
     // 工具实现
 
+    /// <summary>工具执行入口。外面这层只管两件事：把工具名归一化，再往运行轨迹里记一行
+    /// （名字、参数摘要、耗时、成败、结果大小）。真正的分发在 ExecuteToolCoreAsync。</summary>
     private async Task<string> ExecuteToolAsync(string tool, JsonElement args, int sid,
+                                                 CancellationToken ct)
+    {
+        string name = NormalizeToolName(tool);
+        var sw = Stopwatch.StartNew();
+        string result;
+        try
+        {
+            result = await ExecuteToolCoreAsync(name, args, sid, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            sw.Stop();
+            Traces?.Write(sid, _traceTurn, "tool", name, ArgSummary(args), sw.ElapsedMilliseconds, false, 0, ex.Message);
+            throw;
+        }
+        sw.Stop();
+        string full = _lastToolFull ?? result ?? "";
+        bool ok = !LooksLikeToolFailure(result);
+        Traces?.Write(sid, _traceTurn, "tool", name, ArgSummary(args), sw.ElapsedMilliseconds,
+                      ok, full.Length, ok ? "" : ClipText(result, 160));
+        // 工具没产出内容时返回空串而不是 null：调用方会把它塞进 tool_result 回灌给模型，
+        // null 会被序列化成字面量 null，模型看到的就是「工具返回 null」，容易误解成调用失败。
+        return result ?? "";
+    }
+
+    /// <summary>参数摘要：只留能看懂「这一步干了什么」的部分，「内容 / 代码 / HTML」这类大块字段不进轨迹。</summary>
+    private static string ArgSummary(JsonElement args)
+    {
+        try
+        {
+            if (args.ValueKind != JsonValueKind.Object) return ClipText(args.GetRawText(), 200);
+            var parts = new List<string>();
+            foreach (var p in args.EnumerateObject())
+            {
+                if (p.Name is "内容" or "代码" or "HTML" or "html" or "content" or "code") continue;
+                string v = p.Value.ValueKind == JsonValueKind.String
+                    ? p.Value.GetString() ?? ""
+                    : p.Value.GetRawText();
+                parts.Add(p.Name + "=" + ClipText(v, 80));
+                if (parts.Count >= 5) break;
+            }
+            return string.Join(" · ", parts);
+        }
+        catch { return ""; }
+    }
+
+    private static string ClipText(string? s, int max)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        s = s.Replace('\r', ' ').Replace('\n', ' ');
+        return s.Length <= max ? s : s[..max] + "…";
+    }
+
+    /// <summary>结果文本看起来是失败（工具自己报错，不是异常）。轨迹用它标 ok=false。</summary>
+    private static bool LooksLikeToolFailure(string? result)
+    {
+        if (string.IsNullOrWhiteSpace(result)) return false;
+        string r = result!;
+        if (r.StartsWith("参数错误", StringComparison.Ordinal) ||
+            r.StartsWith("沙箱拦截", StringComparison.Ordinal) ||
+            r.StartsWith("未知工具", StringComparison.Ordinal) ||
+            r.StartsWith("未获得", StringComparison.Ordinal) ||
+            r.StartsWith("文件不存在", StringComparison.Ordinal) ||
+            r.StartsWith("打开文件失败", StringComparison.Ordinal) ||
+            r.Contains("执行失败：", StringComparison.Ordinal) ||
+            r.Contains("未获得「", StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    private async Task<string> ExecuteToolCoreAsync(string tool, JsonElement args, int sid,
                                                  CancellationToken ct)
     {
         tool = NormalizeToolName(tool);
@@ -2887,7 +3510,9 @@ public sealed partial class Agent
         _lastImagePath = null;
         _lastVideoPath = null;
         if (!ToolAllowedInMode(tool, args))
-            return $"chat 模式不允许工具「{tool}」涉及的本地文件操作或命令执行。";
+            return RunMode == "plan"
+                ? $"当前是「规划」模式：只允许看（读文件 / 搜索 / 抓网页 / 查知识库 / 看图），不允许「{tool}」这类会改动本机或外发的操作。先把方案讲清楚、和用户对齐，再切到 work / boom 执行。"
+                : $"chat 模式不允许工具「{tool}」涉及的本地文件操作或命令执行。";
         foreach (string capability in ToolCapabilities(tool, args))
             if (!await AuthorizeCapabilityAsync(sid, capability, $"工具：{tool}\n参数：{args}", ct))
                 return $"未获得「{capability}」授权，已取消工具「{tool}」。";
@@ -2900,6 +3525,8 @@ public sealed partial class Agent
                 ToolRunCommand => await RunCommandTool(args, sid, ct),
                 ToolPython => await PythonTool(args, sid, ct),
                 ToolImage => await ImageTool(args, sid, ct),
+                ToolSpeak => await SpeakTool(args, ct),
+                ToolListen => await ListenTool(args, ct),
                 ToolVideo => await VideoTool(args, sid, ct),
                 ToolBlender => BlenderRunner == null
                     ? "Blender 连接器没启用：让用户去设置 →  连接器 点「连接」Blender（会自动找安装路径）。"
@@ -2916,9 +3543,14 @@ public sealed partial class Agent
                 ToolResearch => await ResearchToolAsync(args, sid, ct),
                 ToolFetch => await FetchUrlTool(args, ct),
             ToolRender => await RenderToolAsync(args, sid, ct),
+                ToolDesign => await DesignToolAsync(args, sid, ct),
+                ToolWorkflow => await WorkflowToolAsync(args, sid),
                 ToolOpenFile => await OpenFileTool(args, sid),
-                ToolReadFile => ReadFileTool(args),
-                ToolWriteFile => WriteFileTool(args),
+                ToolReadFile => ReadFileTool(args, sid),
+                ToolWriteFile => WriteFileTool(args, sid),
+                ToolCheckpoint => CheckpointTool(args, sid),
+                ToolWenxin => await WenxinToolAsync(args, ct).ConfigureAwait(false),
+                ToolLocalAi => await LocalAiToolAsync(args, ct).ConfigureAwait(false),
                 ToolRemember => RememberTool(args),
                 ToolForget => ForgetTool(args),
                 ToolSplit => SplitRunner == null
@@ -3062,12 +3694,14 @@ public sealed partial class Agent
         double Num(string cn, string en)
         {
             string? v = GetArg(args, cn) ?? GetArg(args, en);
-            return double.TryParse(v, out double d) ? d : 0;
+            return double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out double d) ? d : 0;
         }
         double x = Num("x", "x"), y = Num("y", "y");
+        // relative 是原生 schema 里的 boolean（不是字符串），必须按有类型的值读；
+        // 没传才默认 true（视觉模型给的就是 0~1 相对坐标）。
         bool relative = true;
-        string? relArg = GetArg(args, "relative") ?? GetArg(args, "相对");
-        if (relArg != null && bool.TryParse(relArg, out bool rb)) relative = rb;
+        if (HasArg(args, "relative")) relative = TryGetBoolArg(args, "relative");
+        else if (HasArg(args, "相对")) relative = TryGetBoolArg(args, "相对");
         string text = GetArg(args, "text") ?? GetArg(args, "文字") ?? GetArg(args, "文本") ?? "";
         string key = GetArg(args, "key") ?? GetArg(args, "按键") ?? "";
         int amount = (int)Num("amount", "数量");
@@ -3181,7 +3815,7 @@ public sealed partial class Agent
         if (next.Count == 0)
         {
             // 传空数组 = 清空清单（任务被取消、或换了个目标）
-            _todos.Remove(sid);
+            _todos.TryRemove(sid, out _);
             TodoChanged?.Invoke(sid, Array.Empty<TodoItem>());
             return "任务清单已清空。";
         }
@@ -3530,6 +4164,37 @@ public sealed partial class Agent
 
         _lastImagePath = path;
         return $"图片已生成并保存到：{path}\n提示词：{prompt}";
+    }
+
+    /// <summary>生成语音：DeepSeek /tools/tts（返回 PCM，这里补 WAV 头）或 OpenAI 兼容 /audio/speech。</summary>
+    private async Task<string> SpeakTool(JsonElement args, CancellationToken ct)
+    {
+        string? text = GetArg(args, "文本");
+        if (string.IsNullOrWhiteSpace(text)) return "参数错误：缺少「文本」。";
+        if (VoiceMuted) return "现在开着静音（顶栏的喇叭图标），语音生成不会执行。让用户先关掉静音再试。";
+        if (!_tts.Configured)
+            return "语音生成不可用：登录 DeepSeek 账号会自动接上（/v1/tools/tts），"
+                 + "也可以在设置 → 混合 Agent → 语音生成里填别家的 TTS 地址和 Key。";
+
+        string? path = await _tts.SpeakAsync(text, GetArg(args, "音色"), ct).ConfigureAwait(false);
+        if (path == null)
+            return "语音生成失败：" + (string.IsNullOrWhiteSpace(_tts.LastError) ? "接口返回异常" : _tts.LastError);
+        return $"语音已生成并保存到：{path}\n（{text.Trim().Length} 字）";
+    }
+
+    /// <summary>听录音：把本地音频交给语音识别，返回文字。</summary>
+    private async Task<string> ListenTool(JsonElement args, CancellationToken ct)
+    {
+        string? path = GetArg(args, "音频路径");
+        if (string.IsNullOrWhiteSpace(path)) return "参数错误：缺少「音频路径」。";
+        if (!_asr.Configured)
+            return "语音识别不可用：登录 DeepSeek 账号会自动接上（/v1/tools/asr）。";
+
+        string? text = await _asr.TranscribeAsync(path.Trim(), ct).ConfigureAwait(false);
+        if (text == null)
+            return "识别失败：" + (string.IsNullOrWhiteSpace(_asr.LastError) ? "接口返回异常" : _asr.LastError);
+        string dur = _asr.LastDurationMs > 0 ? $"{_asr.LastDurationMs / 1000.0:0.0} 秒" : "时长未知";
+        return $"识别完成（{dur}）：\n{text}";
     }
 
     /// <summary>生成视频：CogVideoX-Flash（异步任务，最长等 10 分钟）。</summary>
@@ -3941,6 +4606,336 @@ public sealed partial class Agent
         return $"已渲染成图片：{r.Path}\n（尺寸 {r.Width}×{r.Height}；需要读内容就用「看图」工具打开这个路径）";
     }
 
+    /// <summary>设计稿：HTML 落盘 + 按预设尺寸渲染预览 + 登记版本。设计模式的主产出通道。</summary>
+    private async Task<string> DesignToolAsync(JsonElement args, int sid, CancellationToken ct)
+    {
+        string name = (GetArg(args, "名称") ?? GetArg(args, "name") ?? "").Trim();
+        string html = GetArg(args, "HTML") ?? GetArg(args, "html") ?? "";
+        string size = (GetArg(args, "尺寸") ?? GetArg(args, "size") ?? "").Trim();
+        string note = (GetArg(args, "备注") ?? GetArg(args, "note") ?? "").Trim();
+        if (name.Length == 0) return "参数错误：缺少「名称」（给这份设计稿起个名字，同名会自动递增版本）。";
+        if (html.Trim().Length == 0) return "参数错误：缺少「HTML」（要产出的完整页面源码，含内联 CSS）。";
+
+        (int w, int h) = ParseDesignSize(size);
+        string dataDir = string.IsNullOrWhiteSpace(DataDir)
+            ? Path.Combine(Path.GetTempPath(), "deepsleep-design") : DataDir;
+        string slug = DesignStore.SlugOf(name);
+        var list = DesignStore.Load(dataDir);
+        int ver = DesignStore.NextVersion(list, sid, slug);
+
+        string dir = Path.Combine(DesignStore.RootOf(dataDir), sid.ToString(), slug);
+        Directory.CreateDirectory(dir);
+        string htmlPath = Path.Combine(dir, $"v{ver}.html");
+        string pngPath = Path.Combine(dir, $"v{ver}.png");
+        string doc = EnsureHtmlDoc(html);
+        File.WriteAllText(htmlPath, doc, new UTF8Encoding(false));
+
+        string warn = "";
+        try
+        {
+            var r = await PageRenderer.ShotAsync("", doc, pngPath, w, h, null, ct).ConfigureAwait(false);
+            if (!r.Ok)
+            {
+                warn = "\n（预览渲染失败：" + r.Error + "；HTML 已保存，可稍后重试或改用「渲染图片」）";
+                pngPath = "";
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex)
+        {
+            warn = "\n（预览渲染失败：" + ex.Message + "；HTML 已保存）";
+            pngPath = "";
+        }
+
+        var rec = new DesignRecord
+        {
+            Id = Guid.NewGuid().ToString("N")[..10],
+            Sid = sid,
+            Name = name,
+            Slug = slug,
+            Version = ver,
+            HtmlPath = htmlPath,
+            PngPath = pngPath,
+            Width = w,
+            Height = h,
+            Note = note,
+            Created = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+        };
+        list.Add(rec);
+        DesignStore.Save(dataDir, list);
+        try { DesignAdded?.Invoke(sid, rec); } catch { }
+
+        var sb = new StringBuilder();
+        sb.Append($"设计稿已生成：{name} v{ver}（{w}×{h}）");
+        sb.Append("\n- 预览图：").Append(pngPath.Length > 0 ? pngPath : "（渲染失败）");
+        sb.Append("\n- 源文件：").Append(htmlPath);
+        sb.Append(warn);
+        sb.Append($"\n继续改这一版时仍用「设计稿」并给同一个名称「{name}」，会自动存成 v{ver + 1}，旧版本保留可回看。");
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// 视频工作流：模型把结构说出来，这里负责落成画布节点。
+    /// 节点坐标没给就按连线层级自动排版（左→右、同层往下叠），所以「布置」不需要模型算坐标。
+    /// 只搭图，不花钱：真正生成要用户点运行，或模型再调一次 操作=运行。
+    /// </summary>
+    private async Task<string> WorkflowToolAsync(JsonElement args, int sid)
+    {
+        string action = ArgOf(args, "操作", "action").Trim();
+        if (action.Length == 0) action = "布置";
+        string name = ArgOf(args, "名称", "name").Trim();
+        string dataDir = string.IsNullOrWhiteSpace(DataDir)
+            ? Path.Combine(Path.GetTempPath(), "deepsleep-workflow") : DataDir;
+
+        string? wid = null;
+        try { wid = ActiveWorkflowId?.Invoke(sid); } catch { }
+
+        WorkflowDoc? doc = string.IsNullOrWhiteSpace(wid) ? null : WorkflowStore.Get(dataDir, sid, wid!);
+        if (doc == null && name.Length == 0)
+            doc = WorkflowStore.Load(dataDir, sid).FirstOrDefault();
+        if (doc == null)
+            doc = new WorkflowDoc { Id = "wf_" + Guid.NewGuid().ToString("N")[..10], Sid = sid, Name = "AI 工作流" };
+        if (name.Length > 0) doc.Name = name;
+
+        // ---- 运行 / 导出 / 清空 ----
+        if (action is "运行" or "run")
+        {
+            if (WorkflowAction == null) return "这个环境不能直接运行：让用户点画布顶部的「生成片段」。";
+            WorkflowStore.Save(dataDir, doc);
+            return await WorkflowAction(sid, doc.Id, "run").ConfigureAwait(false);
+        }
+        if (action is "导出" or "export")
+        {
+            if (WorkflowAction == null) return "这个环境不能直接导出：让用户点画布顶部的「导出成片」。";
+            return await WorkflowAction(sid, doc.Id, "export").ConfigureAwait(false);
+        }
+        if (action is "清空" or "clear")
+        {
+            doc.Nodes.Clear();
+            doc.Edges.Clear();
+            WorkflowStore.Save(dataDir, doc);
+            try { WorkflowBuilt?.Invoke(sid, doc); } catch { }
+            return $"画布已清空（工作流「{doc.Name}」）。";
+        }
+
+        // ---- 布置节点 ----
+        var items = new List<JsonElement>();
+        if (args.ValueKind == JsonValueKind.Object)
+        {
+            JsonElement arr;
+            if ((args.TryGetProperty("节点", out arr) || args.TryGetProperty("nodes", out arr)) &&
+                arr.ValueKind == JsonValueKind.Array)
+                foreach (var e in arr.EnumerateArray()) items.Add(e);
+        }
+        if (items.Count == 0) return "参数错误：缺少「节点」数组（至少一个 脚本 / 图片 / 视频 / 素材 / 代码 / 成片）。";
+        if (items.Count > 24) items = items.Take(24).ToList();
+
+        var add = new List<WfNode>();
+        foreach (var el in items)
+        {
+            string type = MapWfType(ArgOf(el, "类型", "type"));
+            if (type.Length == 0) continue;
+            int defDur = type == WfNodeType.Clip ? 3 : 5;
+            var n = new WfNode
+            {
+                Id = "n" + Guid.NewGuid().ToString("N")[..8],
+                Type = type,
+                Text = ArgOf(el, "文本", "脚本", "text").Trim(),
+                Prompt = ArgOf(el, "提示词", "prompt").Trim(),
+                Code = ArgOf(el, "代码", "脚本代码", "code", "python").Trim(),
+                Cmd = ArgOf(el, "渲染命令", "命令", "cmd", "command", "render").Trim(),
+                Path = ArgOf(el, "图片", "路径", "素材", "视频", "入口", "html", "path", "image", "media", "clip").Trim().Trim('"'),
+                Ratio = ArgOf(el, "比例", "ratio").Trim(),
+                Model = ArgOf(el, "模型", "model").Trim(),
+                Duration = (int)ArgNum(el, defDur, "时长", "duration"),
+            };
+            if (n.Ratio.Length == 0) n.Ratio = "16:9";
+            if (n.Duration <= 0) n.Duration = defDur;
+            n.X = ArgNum(el, 0, "x", "X");
+            n.Y = ArgNum(el, 0, "y", "Y");
+            if (type == WfNodeType.Output) { n.Prompt = ""; n.Text = ""; }
+            add.Add(n);
+        }
+        if (add.Count == 0) return "参数错误：节点的「类型」一个都没认出来（只支持 脚本 / 图片 / 视频 / 素材 / 代码 / 成片）。";
+
+        // ---- 连线（下标 → 节点 id），顺便校验口对不对 ----
+        var links = new List<(int from, int to, string port)>();
+        if (args.ValueKind == JsonValueKind.Object)
+        {
+            JsonElement arr;
+            if ((args.TryGetProperty("连线", out arr) || args.TryGetProperty("edges", out arr)) &&
+                arr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var el in arr.EnumerateArray())
+                {
+                    int a = (int)ArgNum(el, -1, "从", "from");
+                    int b = (int)ArgNum(el, -1, "到", "to");
+                    if (a < 0 || b < 0 || a >= add.Count || b >= add.Count || a == b) continue;
+                    string port = MapWfPort(ArgOf(el, "口", "port"));
+                    // 素材（视频 / 图片）既能进成片的「视频」口，图片素材也能当首帧
+                    bool fits = port == "first"
+                        ? add[a].Type is WfNodeType.Image or WfNodeType.Clip
+                        : port == "video"
+                            ? add[a].Type is WfNodeType.Video or WfNodeType.Clip or WfNodeType.Code
+                            : add[a].Type == WfNodeType.Text;
+                    if (!fits) continue;                   // 接错的口不画，免得画布上出现无效线
+                    links.Add((a, b, port));
+                }
+            }
+        }
+
+        // ---- 自动排版：按层级从左往右，同层往下叠 ----
+        bool placed = add.Any(x => x.X != 0 || x.Y != 0);
+        if (!placed)
+        {
+            var level = new int[add.Count];
+            for (int round = 0; round < add.Count; round++)
+                foreach (var e in links) level[e.to] = Math.Max(level[e.to], level[e.from] + 1);
+            double baseX = doc.Nodes.Count > 0 ? doc.Nodes.Max(x => x.X) + 320 : 90;
+            var row = new int[add.Count + 2];
+            for (int k = 0; k < add.Count; k++)
+            {
+                int lv = Math.Min(level[k], add.Count);
+                add[k].X = baseX + lv * 300;
+                add[k].Y = 90 + row[lv] * 235;
+                row[lv]++;
+            }
+        }
+
+        doc.Nodes.AddRange(add);
+        foreach (var e in links)
+            doc.Edges.Add(new WfEdge { From = add[e.from].Id, To = add[e.to].Id, Port = e.port });
+        WorkflowStore.Save(dataDir, doc);
+        try { WorkflowBuilt?.Invoke(sid, doc); } catch { }
+
+        // ---- 给模型一份能复述的结果 ----
+        var sb = new StringBuilder();
+        sb.Append($"已把 {add.Count} 个节点摆到工作流「{doc.Name}」（现在共 {doc.Nodes.Count} 个节点、{doc.Edges.Count} 条连线）。");
+        for (int k = 0; k < add.Count; k++)
+        {
+            string t = add[k].Type switch
+            {
+                WfNodeType.Text => "脚本",
+                WfNodeType.Image => "图片",
+                WfNodeType.Video => "视频",
+                WfNodeType.Clip => "素材",
+                WfNodeType.Code => "代码动画",
+                _ => "成片",
+            };
+            string detail = add[k].Type switch
+            {
+                WfNodeType.Text => WfClip(add[k].Text, 40),
+                WfNodeType.Image => Path.GetFileName(add[k].Path ?? ""),
+                WfNodeType.Clip => Path.GetFileName(add[k].Path ?? "") + (add[k].Duration > 0 ? $" · {add[k].Duration}s" : ""),
+                WfNodeType.Code => WfClip(FirstLine(add[k].Code), 40) + (add[k].Duration > 0 ? $" · {add[k].Duration}s" : ""),
+                WfNodeType.Video => WfClip(string.IsNullOrWhiteSpace(add[k].Prompt) ? "（取上游脚本）" : add[k].Prompt, 40)
+                                    + (add[k].Duration > 0 ? $" · {add[k].Duration}s" : ""),
+                _ => "",
+            };
+            sb.Append($"\n- {k + 1}. {t}" + (detail.Length > 0 ? "：" + detail : ""));
+        }
+        if (links.Count > 0)
+            sb.Append("\n连线：" + string.Join("、", links.Select(e =>
+                $"{e.from + 1}→{e.to + 1}（{WfPortCn(e.port)}）")));
+        sb.Append("\n节点已经在画布上了，用户能直接拖、改、连。要真出片：调本工具「操作=运行」，或让用户点画布上的「运行」。");
+        return sb.ToString();
+    }
+
+    private static string ArgOf(JsonElement o, params string[] keys)
+    {
+        if (o.ValueKind != JsonValueKind.Object) return "";
+        foreach (string k in keys)
+        {
+            if (o.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.String)
+                return v.GetString() ?? "";
+        }
+        foreach (var p in o.EnumerateObject())
+            foreach (string k in keys)
+                if (string.Equals(p.Name, k, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String)
+                    return p.Value.GetString() ?? "";
+        return "";
+    }
+
+    private static double ArgNum(JsonElement o, double fallback, params string[] keys)
+    {
+        if (o.ValueKind != JsonValueKind.Object) return fallback;
+        foreach (string k in keys)
+        {
+            if (!o.TryGetProperty(k, out var v)) continue;
+            if (v.ValueKind == JsonValueKind.Number && v.TryGetDouble(out double d)) return d;
+            if (v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), out double s)) return s;
+        }
+        return fallback;
+    }
+
+    private static string MapWfType(string s) => (s ?? "").Trim().ToLowerInvariant() switch
+    {
+        "脚本" or "文字" or "文本" or "提示词" or "text" or "script" or "prompt" => WfNodeType.Text,
+        "图片" or "参考图" or "首帧" or "image" or "img" => WfNodeType.Image,
+        "视频" or "镜头" or "video" or "shot" => WfNodeType.Video,
+        "素材" or "片段" or "剪辑" or "视频素材" or "图片素材" or "clip" or "media" => WfNodeType.Clip,
+        "代码" or "代码动画" or "动画" or "程序动画" or "code" or "anim" or "animation" => WfNodeType.Code,
+        "成片" or "输出" or "output" or "export" => WfNodeType.Output,
+        _ => "",
+    };
+
+    private static string MapWfPort(string s) => (s ?? "").Trim().ToLowerInvariant() switch
+    {
+        "首帧" or "first" or "image" or "first_frame" => "first",
+        "视频" or "video" => "video",
+        "提示词" or "文本" or "text" or "prompt" => "text",
+        _ => "text",
+    };
+
+    private static string WfPortCn(string port) => port == "first" ? "首帧" : port == "video" ? "视频" : "提示词";
+
+    private static string WfClip(string s, int n)
+    {
+        s = (s ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+        return s.Length <= n ? s : s[..n] + "…";
+    }
+
+    /// <summary>代码节点在回执里只露第一行（import 那行），够对得上号。</summary>
+    private static string FirstLine(string s)
+    {
+        s = (s ?? "").Trim();
+        int i = s.IndexOf('\n');
+        return i > 0 ? s[..i].Trim() : s;
+    }
+
+    /// <summary>尺寸预设：模型可以直接写「手机 / 海报 / 方图 / 长图」，也可以写 1080x1440。</summary>
+    private static (int w, int h) ParseDesignSize(string s)
+    {
+        string t = (s ?? "").Trim().ToLowerInvariant();
+        if (t.Length == 0) return (1440, 900);
+        if (t.Contains("手机") || t.Contains("mobile") || t.Contains("phone")) return (390, 844);
+        if (t.Contains("海报") || t.Contains("poster")) return (1080, 1440);
+        if (t.Contains("方图") || t.Contains("square") || t.Contains("封面")) return (1080, 1080);
+        if (t.Contains("长图") || t.Contains("long")) return (1080, 2400);
+        if (t.Contains("桌面") || t.Contains("网页") || t.Contains("desktop") || t.Contains("web")) return (1440, 900);
+        var m = System.Text.RegularExpressions.Regex.Match(t, @"(\d{2,4})\s*[x×*]\s*(\d{2,4})");
+        if (m.Success &&
+            int.TryParse(m.Groups[1].Value, out int w) && int.TryParse(m.Groups[2].Value, out int h) &&
+            w > 0 && h > 0)
+            return (Math.Clamp(w, 320, 2400), Math.Clamp(h, 240, 6000));
+        return (1440, 900);
+    }
+
+    /// <summary>模型常常只给一段 &lt;div&gt;：补成完整文档，并塞一份「不至于难看」的基础样式（不覆盖它自己的样式）。</summary>
+    private static string EnsureHtmlDoc(string html)
+    {
+        string h = (html ?? "").Trim();
+        if (h.StartsWith("<!doctype", StringComparison.OrdinalIgnoreCase) ||
+            h.StartsWith("<html", StringComparison.OrdinalIgnoreCase))
+            return h;
+        return "<!doctype html>\n<html lang=\"zh-CN\">\n<head>\n<meta charset=\"utf-8\">\n" +
+               "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n" +
+               "<style>\n*{box-sizing:border-box}html,body{margin:0;padding:0}\n" +
+               "body{font-family:-apple-system,'Segoe UI','Microsoft YaHei',system-ui,sans-serif;" +
+               "-webkit-font-smoothing:antialiased;}\nimg{max-width:100%}\n</style>\n</head>\n<body>\n" +
+               h + "\n</body>\n</html>";
+    }
+
     private async Task<string> FetchUrlTool(JsonElement args, CancellationToken ct)
     {
         string? url = GetArg(args, "网址") ?? GetArg(args, "url");
@@ -3985,7 +4980,7 @@ public sealed partial class Agent
         catch { return ""; }
     }
 
-    private static string ReadFileTool(JsonElement args)
+    private string ReadFileTool(JsonElement args, int sid)
     {
         string? path = GetArg(args, "路径");
         if (string.IsNullOrWhiteSpace(path))
@@ -3993,7 +4988,31 @@ public sealed partial class Agent
         if (!File.Exists(path))
             return $"文件不存在：{path}";
         string content = File.ReadAllText(path, Encoding.UTF8);
+        // 读过了才允许覆盖它（见 WriteFileTool 的「读后写」检查）
+        MarkRead(sid, path);
         return Truncate($"文件：{path}（{content.Length} 字符）\n\n{content}", MaxToolOutput);
+    }
+
+    /// <summary>记下「这个会话读过这个文件」。</summary>
+    private void MarkRead(int sid, string path)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path);
+            lock (_readGate)
+            {
+                if (!_readPaths.TryGetValue(sid, out var set))
+                    _readPaths[sid] = set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                set.Add(full);
+            }
+        }
+        catch { }
+    }
+
+    private bool HasRead(int sid, string full)
+    {
+        lock (_readGate)
+            return _readPaths.TryGetValue(sid, out var set) && set.Contains(full);
     }
 
     /// <summary>写入文件给界面看的明细：路径 + 写进去的内容。</summary>
@@ -4005,7 +5024,13 @@ public sealed partial class Agent
         return "路径：" + path + "\n" + Truncate(content, MaxToolOutput);
     }
 
-    private static string WriteFileTool(JsonElement args)
+    /// <summary>
+    /// 写入 / 覆盖文本文件。两道闸：
+    ///   1) 读后写 —— 已存在的文件、这个会话没读过、又没显式 declaration「覆盖」→ 拒绝，让模型先读原文。
+    ///      没有这道闸，模型几行覆盖就把用户几千行的文件抹了，而且它自己是不知道的。
+    ///   2) 检查点 —— 覆盖前先把原样存一份，新建也记一格；写坏了能用「检查点」退回。
+    /// </summary>
+    private string WriteFileTool(JsonElement args, int sid)
     {
         string? path = GetArg(args, "路径");
         string? content = GetArg(args, "内容") ?? "";
@@ -4014,9 +5039,44 @@ public sealed partial class Agent
         string? wb = Sandbox.CheckWritePath(path);
         if (wb != null) return wb;
         string full = Path.GetFullPath(path);
-        Directory.CreateDirectory(Path.GetDirectoryName(full)!);
+        bool existed = File.Exists(full);
+        bool force = TryGetBoolArg(args, "覆盖") || TryGetBoolArg(args, "force") ||
+                     TryGetBoolArg(args, "overwrite");
+
+        if (existed && !force && Checkpoints != null && !HasRead(sid, full))
+            return $"「{full}」已经存在，这个会话里还没读过它，不能直接整段覆盖。" +
+                   $"盲写的后果是原文被全部抹掉，而你并不知道原来有多少内容。请先「读取文件」看一遍再改；" +
+                   $"如果确实要整段重写（例如这个文件本来就是你刚生成的），在参数里加 \"覆盖\":true。";
+
+        string cp = "";
+        if (Checkpoints != null)
+        {
+            var e = Checkpoints.Snapshot(sid, full, ToolWriteFile, out string note);
+            cp = e != null
+                ? $"（检查点 #{e.Seq}，写坏了可以用「检查点」{e.Seq} 退回）"
+                : (string.IsNullOrEmpty(note) ? "" : "（" + note + "）");
+        }
+
+        string? parent = Path.GetDirectoryName(full);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
         File.WriteAllText(full, content, new UTF8Encoding(false));
-        return $"已写入：{full}（{content.Length} 字符）";
+        MarkRead(sid, full);   // 刚写的内容等于读过了，后续再改不用重复读
+        return $"已写入：{full}（{content.Length} 字符，{(existed ? "覆盖" : "新建")}）{cp}";
+    }
+
+    /// <summary>检查点工具：列表 / 回退 / 清理。</summary>
+    private string CheckpointTool(JsonElement args, int sid)
+    {
+        if (Checkpoints == null)
+            return "检查点功能当前没有启用（这个宿主没配 CheckpointStore），只能靠 git 之类的版本控制兜底。";
+        string op = (GetArg(args, "操作") ?? GetArg(args, "action") ?? "列表").Trim();
+        int seq = 0;
+        TryGetIntArg(args, out seq, "序号", "seq", "index", "第几格");
+        if (op.Contains('清'))
+            return Checkpoints.Clear(sid);
+        if (op.Contains("回退") || op.Contains("恢复") || op.Contains("撤回") || op.Contains("撤销"))
+            return Checkpoints.Restore(sid, seq);
+        return Checkpoints.Describe(sid);
     }
 
     /// <summary>用系统默认程序打开文件。可执行 / 脚本类文件（打开即运行）不再被沙箱一刀切拦掉： work 模式先弹一次确认，boom 模式直接放行。</summary>
@@ -4066,9 +5126,112 @@ public sealed partial class Agent
     private static string? GetArg(JsonElement args, string name)
     {
         if (args.ValueKind != JsonValueKind.Object) return null;
-        if (args.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String)
-            return el.GetString();
-        return null;
+        if (!args.TryGetProperty(name, out var el))
+        {
+            // 原生工具调用里模型偶尔会把键写成大写（X / Y / Text），别因为这个丢参数
+            foreach (var p in args.EnumerateObject())
+                if (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) { el = p.Value; break; }
+        }
+        // 关键修复：原生 function calling 传的 x/y/amount/序号是 JSON number，relative 是 bool。
+        // 以前这里只认 string，于是一律返回 null → 坐标永远是 (0,0)，鼠标根本不动。
+        // 标量统一转成文本再交给各工具自己的 TryParse；对象/数组仍不当普通参数。
+        return el.ValueKind switch
+        {
+            JsonValueKind.String => el.GetString(),
+            JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => el.GetRawText(),
+            _ => null,
+        };
+    }
+
+    private static bool HasArg(JsonElement args, string name) =>
+        args.ValueKind == JsonValueKind.Object && args.TryGetProperty(name, out _);
+
+    /// <summary>布尔参数，兼容 true / "true" / 1 / "是" 几种写法（模型经常把布尔写成字符串）。</summary>
+    private static bool TryGetBoolArg(JsonElement args, string name)
+    {
+        if (args.ValueKind != JsonValueKind.Object || !args.TryGetProperty(name, out var el)) return false;
+        return el.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.Number => el.TryGetInt32(out int n) && n != 0,
+            JsonValueKind.String => IsTruthy(el.GetString()),
+            _ => false,
+        };
+        static bool IsTruthy(string? s)
+            => !string.IsNullOrWhiteSpace(s) &&
+               (s.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("1", StringComparison.Ordinal) ||
+                s.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
+                s.Equals("是", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// 文心助手：把问题交给后台浏览器里打开的 wenxin.baidu.com，拿它生成的正文。
+    /// 它是独立网页，看不到我们的对话 —— 所以问题要自带背景。
+    /// 撞上「百度安全验证」时如实说明：这不是程序坏了，是百度按 IP 计的匿名额度用完了。
+    /// </summary>
+    private async Task<string> WenxinToolAsync(JsonElement args, CancellationToken ct)
+    {
+        string q = GetArg(args, "问题") ?? GetArg(args, "输入") ?? GetArg(args, "q") ?? "";
+        if (string.IsNullOrWhiteSpace(q))
+            return "参数错误：缺少「问题」。把要问文心的完整内容（含背景）写进去。";
+
+        var bridge = Wenxin;
+        if (bridge == null)
+            return "文心通道不可用：这台机器上没找到 Edge / Chrome，或者外壳没有初始化它。";
+
+        string? err = null;
+        string? reply = await bridge.AskAsync(q, null, ct, e => err = e).ConfigureAwait(false);
+        if (reply == null)
+        {
+            string why = err ?? "未知原因";
+            if (why.Contains("安全验证", StringComparison.Ordinal))
+                return "文心被「百度安全验证」拦住了：百度按 IP 计的匿名额度用完了，这不是程序出错。\n" +
+                       "办法：让用户点界面上的「打开浏览器处理」，在弹出的浏览器里过一次滑块（或扫码登录）就能继续；" +
+                       "登录一次之后一般能长期用。也可以改用「网络搜索」拿公开信息。";
+            return "文心没答上来：" + why;
+        }
+        return Truncate("文心助手的回答：\n" + reply, MaxToolOutput);
+    }
+
+    private async Task<string> LocalAiToolAsync(JsonElement args, CancellationToken ct)
+    {
+        string q = GetArg(args, "问题") ?? GetArg(args, "question") ?? GetArg(args, "prompt") ?? "";
+        if (string.IsNullOrWhiteSpace(q))
+            return "参数错误：缺少「问题」。把要问本机 AI 的完整内容（含背景）写进去。";
+
+        string? wanted = GetArg(args, "程序") ?? GetArg(args, "name") ?? GetArg(args, "agent");
+        string? workDir = GetArg(args, "工作目录") ?? GetArg(args, "workDir");
+
+        var pool = LocalAgents.Where(c => c.Enabled).ToList();
+        if (pool.Count == 0)
+            return "没有可用的本机 AI 程序：去设置 → 本机 AI 里把豆包 CLI / Claude Code / 自写脚本加进来，填好可执行程序路径。";
+
+        LocalAgentCfg chosen;
+        if (!string.IsNullOrWhiteSpace(wanted))
+        {
+            chosen = pool.FirstOrDefault(c =>
+                string.Equals(c.Name, wanted, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(c.Id, wanted, StringComparison.OrdinalIgnoreCase))!;
+            if (chosen == null)
+                return $"没找到叫「{wanted}」的本机 AI。已配置的有：" + string.Join("、", pool.Select(c => c.Name)) + "。";
+        }
+        else chosen = pool[0];
+
+        if (!string.IsNullOrWhiteSpace(workDir))
+        {
+            // 只在本次调用临时换工作目录，不改配置里的原对象
+            chosen = new LocalAgentCfg
+            {
+                Id = chosen.Id, Name = chosen.Name, Command = chosen.Command, Args = chosen.Args,
+                WorkDir = workDir, TimeoutSec = chosen.TimeoutSec, UseShell = chosen.UseShell,
+                Enabled = chosen.Enabled, Hint = chosen.Hint,
+            };
+        }
+
+        var (ok, reply, err) = await LocalAiBridge.AskAsync(chosen, q, ct).ConfigureAwait(false);
+        if (!ok) return "本机 AI（" + chosen.Name + "）没答上来：" + err;
+        return Truncate($"本机 AI「{chosen.Name}」的回答：\n" + reply, MaxToolOutput);
     }
 
     private static string Truncate(string s, int max)

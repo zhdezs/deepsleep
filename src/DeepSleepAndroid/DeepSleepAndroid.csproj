@@ -16,8 +16,10 @@
     <ApplicationId>site.liziserver.deepsleep</ApplicationId>
     <ApplicationTitle>deepsleep</ApplicationTitle>
     <ApplicationDisplayVersion>$(Version)</ApplicationDisplayVersion>
-    <!-- versionCode 要整数：跟内部构建号同步，升级时只看大版本号的话这里手动+1 -->
-    <ApplicationVersion>14</ApplicationVersion>
+    <!-- versionCode 必须是随构建号单调上涨的整数，否则系统安装器会把 OTA 当降级拒绝。
+         值来自 Directory.Build.props 的 DeepSleepVersionCode（tools/bump-build.py 自动同步），
+         tools/build-android.py 构建时还会再显式传一次，两边一致。 -->
+    <ApplicationVersion Condition="'$(ApplicationVersion)' == ''">$(DeepSleepVersionCode)</ApplicationVersion>
     <AndroidPackageFormat>apk</AndroidPackageFormat>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>

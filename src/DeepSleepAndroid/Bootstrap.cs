@@ -39,6 +39,10 @@ public static class Bootstrap
 
             string token = LoadOrCreateToken(data);
 
+            // OTA 的最后一棒：内核（net10.0 类库）拿不到 Android API，把安装动作挂进来。
+            // 下载的是完整 APK，这里开一个 PackageInstaller 会话交给系统弹窗安装。
+            Updater.AndroidInstallHook = apk => ApkInstaller.Install(ctx, apk);
+
             var kernel = new Kernel();
             kernel.Init(data);
             _kernel = kernel;

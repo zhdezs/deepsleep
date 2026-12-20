@@ -193,9 +193,11 @@ public sealed partial class Kernel
     {
         string t = (text ?? "").Trim();
         // 斜杠命令是工具指令，不是任务：不路由，直接照原样交给主助手
-        if (!_config.RouterAuto || t.Length == 0 || t.StartsWith("/", StringComparison.Ordinal))
+        // 设计模式也不路由：设计是一轮轮看稿改稿的活，拆给多个子智能体只会把视觉统一性拆碎
+        if (!_config.RouterAuto || t.Length == 0 || t.StartsWith("/", StringComparison.Ordinal) ||
+            _agent.IsDesignMode(sid))
         {
-            await RunAgentAsync(sid, text).ConfigureAwait(false);
+            await RunAgentAsync(sid, t).ConfigureAwait(false);
             return;
         }
 
@@ -213,7 +215,7 @@ public sealed partial class Kernel
 
         if (!d.ShouldSplit)
         {
-            await RunAgentAsync(sid, text).ConfigureAwait(false);
+            await RunAgentAsync(sid, t).ConfigureAwait(false);
             return;
         }
 
@@ -228,21 +230,21 @@ public sealed partial class Kernel
             if (tasks == null || tasks.Count < 2)
             {
                 AddAgentSys(sid, "规划没给出可用的分工（或判断根本不值得拆），改由单助手直做。");
-                await RunAgentAsync(sid, text).ConfigureAwait(false);
+                await RunAgentAsync(sid, t).ConfigureAwait(false);
                 return;
             }
 
             AddAgentSys(sid, " Router 派出 " + tasks.Count + "路：" +
                              string.Join(" / ", tasks.Select(x => x.Role)) +
                              "。各自的上下文互相隔离，只共享我下发的简报。" +
-                             "（Router 模型 " + RouterCfg.ApiModel + " · Worker 模型 " + WorkerCfg.ApiModel + "）");
+                             "（Router 就是主模型 " + EffectiveCfg.ApiModel + " · Worker 模型 " + WorkerCfg.ApiModel + "）");
             string summary = await RunSplitAsync(BuildSplitArgs(tasks), cts.Token).ConfigureAwait(false);
 
             // 把「原始请求 + 各路产出」一起交回主助手写最终回答。
             // 不能只给汇总：模型不知道用户到底问的是什么，就会写出一段没有对象的总结。
             string merged =
                 "（这一轮由 Router 直接调度：你的助手没有再自己拆任务）\n\n" +
-                "用户的原始请求：\n" + text + "\n\n" + summary;
+                "用户的原始请求：\n" + t + "\n\n" + summary;
             await RunAgentAsync(sid, merged).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -253,7 +255,7 @@ public sealed partial class Kernel
         catch (Exception ex)
         {
             AddAgentSys(sid, "Router 调度出错，改由单助手直做：" + ex.Message);
-            await RunAgentAsync(sid, text).ConfigureAwait(false);
+            await RunAgentAsync(sid, t).ConfigureAwait(false);
         }
         finally
         {
@@ -262,10 +264,10 @@ public sealed partial class Kernel
         }
     }
 
-    /// <summary>让 Router 用它自己的模型做一次「分工规划」：输出严格 JSON 的 tasks 数组。</summary>
+    /// <summary>让 Router（就是主模型）做一次「分工规划」：输出严格 JSON 的 tasks 数组。</summary>
     private async Task<List<(string Role, string Task)>?> PlanTasksAsync(string text, RouteDecision d, CancellationToken ct)
     {
-        var cfg = RouterCfg;
+        var cfg = EffectiveCfg;
         if (string.IsNullOrWhiteSpace(cfg.ApiUrl) || string.IsNullOrWhiteSpace(cfg.ApiModel)) return null;
 
         // 把用户维护的 Worker 名单给 Router 看：优先派给「已知的人」，名单外的角色才新开

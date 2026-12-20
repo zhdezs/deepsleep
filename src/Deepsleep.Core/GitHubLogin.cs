@@ -132,5 +132,5 @@ public static class GitHubDeviceFlow
     private static string Str(JsonElement o, string name)
         => o.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? "") : "";
 
-    private static string Short(string s) => (s ?? "").Length <= 200 ? (s ?? "") : s[..200] + "…";
+    private static string Short(string? s) { string v = s ?? ""; return v.Length <= 200 ? v : v[..200] + "…"; }
 }

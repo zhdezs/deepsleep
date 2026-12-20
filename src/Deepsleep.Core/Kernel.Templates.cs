@@ -79,6 +79,13 @@ public sealed partial class Kernel
     /// <summary>可绑定平台（都是 OpenAI 兼容 + 有免费额度），用于设置面板「① 选平台 → ② 领 Key → ③ 拉模型」三步绑定。</summary>
     public static readonly (string Name, string Url, string Format, string KeyUrl, string Quota)[] Platforms =
     {
+        // 排第一：唯一一条「不用建 Key、用账号额度」的路。登录走 DeepSeekAccount 的浏览器授权，
+        // 推理走 anthropic 协议（x-dsh-auth-token），格式必须一起带上，否则会按 openai 发。
+        ("DeepSeek 官方账号（浏览器登录 · 免 API Key · 有赠送额度）",
+            "https://api.deepseek.com/anthropic/v1/messages", "anthropic",
+            "https://platform.deepseek.com/usage",
+            "点「一键绑定」在弹窗里登录 DeepSeek 账号并同意授权，之后直接用账号额度推理 —— " +
+            "不用去控制台建 API Key，额度就是官网「用量」页看到的余额 / 赠送额度。"),
         ("硅基流动 SiliconFlow（注册送 14 元 · 国内直连 · 首推）",
             "https://api.siliconflow.cn/v1/chat/completions", "openai",
             "https://cloud.siliconflow.cn/account/ak",

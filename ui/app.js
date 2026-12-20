@@ -4,6 +4,9 @@
 const $ = s => document.querySelector(s);
 const petMode = new URLSearchParams(location.search).has('pet');
 if (petMode) document.body.classList.add('pet');
+// 安卓版：MainActivity 会往 UA 后面加 deepsleep-android/1.0。
+// 升级流程和桌面版不同 —— 安卓是下完整 APK 再交给系统安装器，不能自己退出重启。
+const IS_ANDROID = /deepsleep-android/.test(navigator.userAgent);
 
 /* ---------------- 与内核的通道 ---------------- */
 let seq = 0;
@@ -89,7 +92,13 @@ const S = {
   // 最后一次状态快照：切语言时要拿它重画状态行（否则得等下一次状态事件才换成新语言）
   lastStatus: null,
   // 最后一次用量快照（token + 工具通道）：切语言 / 换会话后重画底部那行
-  usage: null
+  usage: null,
+  // 当前会话的设计稿（多模态设计模式）；按 sid 缓存，切回来不用重新拉
+  designs: [],
+  // 运行时包状态（ffmpeg / Blender），设置页与工作流提示共用
+  runtime: null,
+  // 本机 AI 程序 / 预设 / 本机 Agent 软件的 API 配置 / 归档会话 / 消息队列
+  localAgents: [], aiPresets: [], agentConfigs: [], archives: [], queue: { queued: 0, guidance: 0, items: [] }
 };
 const kind = () => (S.tab === 1 ? 2 : 0);
 
@@ -182,11 +191,92 @@ function renderConvs() {
     const t = document.createElement('span');
     t.className = 't'; t.textContent = c.title;
     d.appendChild(t);
+    if (c.mode === 'design') {
+      const m = document.createElement('span');
+      m.className = 'm'; m.textContent = T('设计');
+      d.appendChild(m);
+    }
     if (c.pinned) { const p = document.createElement('span'); p.className = 'p'; p.textContent = ''; d.appendChild(p); }
     d.onclick = () => call('selectConv', { kind: kind(), sid: c.sid });
     d.oncontextmenu = ev => { ev.preventDefault(); convMenu(ev, c); };
     box.appendChild(d);
   }
+}
+
+/* ---------------- 多模态设计模式 ---------------- */
+const isDesign = () => !!(S.conv && S.conv.mode === 'design');
+let designSid = null;    // 当前已经拉过设计稿的会话，避免每次 conv 事件都重复请求
+
+/** 会话切换/新建后同步界面：设计稿按钮、输入框文案、面板数据。 */
+function syncConvMode() {
+  const on = isDesign();
+  const btn = $('#btnDesign');
+  if (btn) btn.classList.toggle('hidden', !on);
+  const wfb = $('#btnWorkflow');
+  if (wfb) wfb.classList.toggle('hidden', !on);
+  // PPT 画布也是设计模式专属：素材节点 + 页面节点 → 导出 .pptx
+  const ppb = $('#btnPpt');
+  if (ppb) ppb.classList.toggle('hidden', !on);
+  const ta = $('#input');
+  if (ta) {
+    ta.placeholder = on
+      ? T('描述你要的设计，或直接贴一张参考图…')
+      : T('今天帮你做些什么？@ 添加上下文，/ 调用技能与指令');
+  }
+  // 空会话时输入框上方的模式选择：高亮当前会话的 mode（普通对话 / 多模态设计）
+  const cmTop = $('#convModeTop');
+  if (cmTop) {
+    const cur = (S.conv && S.conv.mode) || 'normal';
+    cmTop.querySelectorAll('button[data-cmode]').forEach(b =>
+      b.classList.toggle('on', b.dataset.cmode === cur));
+  }
+  if (!on) {
+    $('#designPanel')?.classList.add('hidden');
+    designSid = null;
+    S.designs = [];
+    renderDesigns();
+    return;
+  }
+  if (S.conv && S.conv.sid !== designSid) {
+    designSid = S.conv.sid;
+    S.designs = [];
+    renderDesigns();
+    call('designList', { sid: S.conv.sid });
+  }
+}
+
+function renderDesigns() {
+  const grid = $('#designGrid');
+  const empty = $('#designEmpty');
+  if (!grid) return;
+  grid.innerHTML = '';
+  const list = S.designs || [];
+  if (empty) empty.classList.toggle('hidden', list.length > 0);
+  for (const d of list) {
+    const it = document.createElement('div');
+    it.className = 'dp-item';
+    it.title = [d.name + ' v' + d.version, d.note, d.created].filter(Boolean).join('\n');
+    const img = d.png
+      ? '<img src="' + esc(d.png) + '" alt="" loading="lazy">'
+      : '<img alt="">';
+    it.innerHTML = img +
+      '<div class="dp-meta"><div class="dp-name">' + esc(d.name) + ' · v' + d.version + '</div>' +
+      '<div class="dp-sub"><span>' + (d.w || '') + '×' + (d.h || '') + '</span><span>' +
+      esc(String(d.created || '').slice(5, 16)) + '</span></div></div>';
+    it.onclick = () => {
+      // data.local 只有应用内的 WebView 认，交给系统浏览器是打不开的
+      if (d.png) openInApp(d.png, d.name + ' · v' + d.version, '设计稿预览 · ' + d.w + '×' + d.h);
+      else if (d.html) call('designOpen', { path: d.html });
+    };
+    grid.appendChild(it);
+  }
+}
+
+function openDesignPanel() {
+  const p = $('#designPanel');
+  if (!p) return;
+  p.classList.remove('hidden');
+  if (S.conv) call('designList', { sid: S.conv.sid });
 }
 
 function itemNodes(it) {
@@ -246,21 +336,36 @@ function paintBubble(row, it) {
     }
     b.classList.remove('thinking');
     b.style.opacity = '';
+    delete b.dataset.streaming;   // 完整渲染后不再走流式轻量路径
     // 流式过程中正文每次增量都会重刷这个气泡，<details>的展开状态会跟着丢。
     // 思考内容是边生成边刷的，用户想一直看着它，所以这里把展开状态接住。
+    // 默认行为：还在思考（正文没开始）时自动展开，让人看见思考在滚；
+    // 正文一开始就自动收起，把版面让给答案。用户手动点过就完全听用户的。
     const prevThink = b.querySelector('details.thinkbox');
-    const thinkOpen = !!(prevThink && prevThink.open);
+    const thinkTouched = b.dataset.thinkTouched === '1';
+    // 收尾帧之后就不该再显示「正在思考…」：有些模型思考完只调工具、不写正文，
+    // 以前 text 一直是空，思考框就永远停在「正在思考」，看起来像卡死。
+    const streamingThink = !it.text && !it.done;
+    const thinkOpen = thinkTouched ? !!(prevThink && prevThink.open) : streamingThink;
     let html = '';
     if (it.speaker) html += '<div class="who">' + esc(it.speaker) + '</div>';
     else if (it.meta && it.meta !== 'AI' && it.meta !== '你') html += '<div class="who">' + esc(it.meta) + '</div>';
-    if (it.thought) html += thinkBox(it.thought, !it.text, thinkOpen);
+    if (it.thought) html += thinkBox(it.thought, streamingThink, thinkOpen);
     if (it.image) html += '<img src="' + esc(it.image) + '" alt="图片">';
     // 生成的视频：直接用原生播放器（服务端按扩展名给 mp4，data.local 带令牌）
     if (it.video) html += '<video src="' + esc(it.video) + '" controls preload="metadata"></video>';
     if (it.attName) html += '<div class="who">附件：' + esc(it.attName) + '　' + esc(it.attSize) + '</div>';
     html += md(it.text);
+    if (it.prep) html += '<div class="prep">' + esc(prepLabel(it.prep)) + '</div>';
     if (it.model) html += '<div class="mtag">' + esc(it.model) + '</div>';
     b.innerHTML = html;
+    // 完整渲染即视为「文字已经全部显示」，免得还在跑的打字循环把正文又截回去
+    if (typeof it._shown === 'number') it._shown = String(it.text || '').length;
+    // 思考还在往外吐时，把思考框自己的滚动条钉在底部（页面滚动是另一套逻辑，这里只管框内）
+    if (streamingThink && thinkOpen) {
+      const tb = b.querySelector('.thinkbody');
+      if (tb) tb.scrollTop = tb.scrollHeight;
+    }
   } else {
     const bar = row.querySelector('.sysbar');
     if (bar) bar.textContent = it.text;
@@ -276,12 +381,40 @@ function thoughtIsEnglish(t) {
   const lat = (s.match(/[A-Za-z]/g) || []).length;
   return lat > 40 && cjk < lat / 6;
 }
+function thinkLabel(t, streaming) {
+  const n = String(t || '').length;
+  const size = n >= 80 ? ' · ' + n + ' 字' : '';
+  return streaming ? '正在思考…' + size
+    : thoughtIsEnglish(t) ? '已思考（模型用英文思考，已折叠）' + size : '已思考' + size;
+}
+
 function thinkBox(t, streaming, open) {
-  const label = streaming ? '正在思考…'
-    : thoughtIsEnglish(t) ? '已思考（模型用英文思考，已折叠）' : '已思考';
-  return '<details class="thinkbox"' + (open ? ' open' : '') + '><summary>' + esc(label) +
+  return '<details class="thinkbox"' + (open ? ' open' : '') + '><summary>' + esc(thinkLabel(t, streaming)) +
     '</summary><div class="thinkbody">' + esc(t) + '</div></details>';
 }
+
+/* 思考框已经存在时只换文字：思考是几十毫秒来一帧的全量文本，
+   每帧重建 innerHTML + 重跑 esc，几千字就很卡，而且会把用户正在滚动的框顶回顶部。 */
+function syncThinkbox(b, t, streaming) {
+  const d = b.querySelector('details.thinkbox');
+  if (!d) return;
+  const tb = d.querySelector('.thinkbody');
+  if (tb && tb.textContent !== t) tb.textContent = t;
+  const sm = d.querySelector('summary');
+  const label = thinkLabel(t, streaming);
+  if (sm && sm.textContent !== label) sm.textContent = label;
+  if (b.dataset.thinkTouched !== '1') d.open = streaming;   // 用户手动点过就不再自动开合
+  if (d.open && tb) tb.scrollTop = tb.scrollHeight;
+}
+
+// 用户点过思考框的展开/收起，就记住「这一条别再自动开合」。
+// toggle 事件不冒泡，但捕获阶段能拿到；气泡每次重绘会换掉 <details>，所以标记挂在气泡元素上。
+document.addEventListener('toggle', e => {
+  const d = e.target;
+  if (!d || d.tagName !== 'DETAILS' || !d.classList || !d.classList.contains('thinkbox')) return;
+  const b = d.closest('.bubble');
+  if (b) b.dataset.thinkTouched = '1';
+}, true);
 
 function toolSig(it) {
   const detail = it.toolDetail || it.text || '';
@@ -306,6 +439,8 @@ function paintTool(b, it) {
   if (it.model) body.insertAdjacentHTML('beforeend', '<div class="mtag">' + esc(it.model) + '</div>');
   // Worker 卡片：直接开它的会话，看这一步到底是怎么干出来的
   if (it.workerSid) body.appendChild(workerOpenBtn(it.workerSid, it.toolSummary || ''));
+  // 写入卡：给一个撤销入口 —— 文件退回这次写入之前的样子
+  if (it.cpSeq) body.appendChild(undoWriteBtn(it.cpSeq, it.sessionId, it.toolSummary || ''));
   det.append(sum, body);
   b.innerHTML = '';
   b.appendChild(det);
@@ -521,6 +656,22 @@ function renderItems(force) {
     for (const n of (e.g ? (e.run ? runNodes(e) : groupNodes(e)) : itemNodes(e.it))) box.appendChild(n);
   restoreOpen(open);
   scrollBottom(force === undefined ? true : force);
+  syncComposeLayout();
+}
+
+/* 空会话时输入框居中、会话模式选择（普通对话 / 多模态设计）显示在输入框正上方；
+   发出第一条消息后自动回到页面底部。工具权限药丸（.mode-pill）一直待在输入框工具条里，
+   不要再把它挪进卡片 —— 以前那样挪会让卡片顶部多出一个悬空的下拉，看着像界面错乱。 */
+function syncComposeLayout() {
+  const box = $('.compose-box');
+  // 网页版（web/core）没有这套卡片结构：直接跳过，别给 body 挂下半套样式
+  if (!box) return;
+  // 「新对话已创建」这类系统提示不算内容：只有系统条时仍然是空会话
+  const real = (S.items || []).filter(x => !x.sys);
+  const empty = !!(S.conv && real.length === 0) && S.tab !== 1 &&
+                !($('#designPanel') && !$('#designPanel').classList.contains('hidden'));
+  document.body.classList.toggle('empty-conv', empty);
+  placeOpenPops();
 }
 
 function addItem(it) {
@@ -536,15 +687,168 @@ function findRow(conv, id) {
   return box.querySelector('[data-id="' + id + '"]') || box.querySelector('[data-gids~="' + id + '"]');
 }
 
+/* 流式正文：以前每条 delta 都重建整个气泡 + 重跑一遍 Markdown，
+   长回答就是 O(n²)，越写越卡。现在同一帧内的增量合并成一次，
+   流式期间只改纯文本节点，等后端发来 done 收尾帧再跑一次完整 Markdown。
+
+   第二层：后端 40ms 才发一包，一包可能几十个字，直接贴上去就是「一跳一跳」。
+   所以收包只更新目标文本（it.text），真正显示由下面的打字循环推进 it._shown：
+   每帧吃掉剩余差距的 1/4（≈4 帧、67ms 追平），正好赶在下一包到达之前滚完，
+   小差距时一帧一两个字，看起来就是连续打字；上游突然吐一大段也不会越落越远。 */
+const streamPend = new Map();
+let streamRaf = 0;
+let typeRaf = 0;
+const typing = new Map();     // id -> it，正在逐字追赶的消息
+
 function updateText(conv, id, text) {
   if (!S.conv || conv !== S.conv.sid) return;
   const it = S.items.find(x => x.id === id);
-  if (it) { it.text = text; it.thinking = false; }
+  const row = findRow(conv, id);
+  if (it) {
+    // 文本不接续（重新生成/被替换）就从零重打，正常增量继续往后
+    if (typeof it._tgt === 'string' && !text.startsWith(it._tgt) && !it._tgt.startsWith(text))
+      it._shown = 0;
+    if (typeof it._shown !== 'number' || it._shown > text.length) it._shown = 0;
+    it._tgt = text;
+    it.text = text;
+    it.thinking = false;
+  }
+  if (!row) return;
+  if (it) {
+    typing.set(id, it);
+    if (!typeRaf) typeRaf = requestAnimationFrame(stepTyping);
+  } else {
+    streamPend.set(id, { row, it: { text: text } });
+    if (!streamRaf) streamRaf = requestAnimationFrame(flushStreamText);
+  }
+}
+
+/* 每帧显示多少字：按差距的 1/4 走（指数收敛）。这样既不会一次糊一大段，
+   也不会因为上游吐得快而永远落后一个身位。 */
+function typeStep(gap) {
+  if (gap <= 1) return gap;
+  return Math.min(gap, Math.ceil(gap / 4));
+}
+
+function nudgeScroll() {
+  const box = $('#msgs');
+  if (!box || !stickBottom) return;
+  const max = box.scrollHeight - box.clientHeight;
+  if (max - box.scrollTop > 1) { selfScroll = true; box.scrollTop = max; }
+}
+
+function stepTyping() {
+  typeRaf = 0;
+  if (!typing.size || !S.conv) return;
+  let painted = false;
+  for (const [id, it] of Array.from(typing)) {
+    const row = findRow(S.conv.sid, id);
+    if (!row || !it) { typing.delete(id); finishTyping(id); continue; }
+    const full = String(it.text || '');
+    const gap = full.length - it._shown;
+    if (gap <= 0) { typing.delete(id); finishTyping(id); continue; }
+    it._shown += typeStep(gap);
+    const done = it._shown >= full.length;
+    if (done) it._shown = full.length;
+    const b = row.querySelector('.bubble');
+    const body = b && b.dataset.streaming === '1' ? b.querySelector('.stream-body') : null;
+    if (body) body.textContent = full.slice(0, it._shown);   // 轻量路径：只换文本节点
+    else paintStreamBubble(row, it);                          // 结构还没建好：走一次渲染
+    painted = true;
+    if (done) { typing.delete(id); finishTyping(id); }
+  }
+  if (painted) nudgeScroll();
+  if (typing.size && !typeRaf) typeRaf = requestAnimationFrame(stepTyping);
+}
+
+/* 收尾帧到得比打字快时（还差几个字），别当场切成 Markdown 把字「跳」完，
+   让打字循环把最后几个字吐完再换排版。 */
+function finishTyping(id) {
+  const it = S.items.find(x => x.id === id);
+  if (!it || !it._pendingDone) return;
+  delete it._pendingDone;
+  const row = S.conv ? findRow(S.conv.sid, id) : null;
+  if (!row) return;
+  const b = row.querySelector('.bubble');
+  if (b) delete b.dataset.streaming;
+  if (row.dataset.gkind) paintGroup(row, row.dataset.gkind, groupRowItems(row));
+  else paintBubble(row, it);
+  scrollBottom();
+}
+
+/* 工具调用准备进度：只更新一行小字，不碰正文。
+   文本 JSON 协议下参数是一大段 JSON，直接流出去就是满屏花括号 —— 用户要的是「它在准备，已经准备了多少」。 */
+function prepLabel(n) { return '工具调用准备中…… ' + (n || 0) + ' 字'; }
+
+function setPrep(conv, id, chars) {
+  if (!S.conv || conv !== S.conv.sid) return;
+  const it = S.items.find(x => x.id === id);
+  if (it) it.prep = chars || 0;
   const row = findRow(conv, id);
   if (!row) return;
-  if (row.dataset.gkind) paintGroup(row, row.dataset.gkind, groupRowItems(row));
-  else paintBubble(row, it || { text: text });
+  streamPend.set(id, { row, it: it || { text: '', prep: chars || 0 } });
+  if (!streamRaf) streamRaf = requestAnimationFrame(flushStreamText);
+}
+
+function flushStreamText() {
+  streamRaf = 0;
+  const list = Array.from(streamPend.values());
+  streamPend.clear();
+  for (const { row, it } of list) {
+    if (row.dataset.gkind) paintGroup(row, row.dataset.gkind, groupRowItems(row));
+    else paintStreamBubble(row, it);
+  }
   scrollBottom();
+}
+
+/* 流式期间的轻量气泡：只维护一个纯文本容器，不解析 Markdown。
+   结构没变（思考内容相同、没有图片/视频/附件）时连 DOM 都不重建。 */
+function paintStreamBubble(row, it) {
+  const b = row.querySelector('.bubble');
+  if (!b) return;
+  if (it.tool) { paintTool(b, it); return; }
+  b.classList.remove('thinking');
+  b.style.opacity = '';
+  const full = String(it.text || '');
+  // 打字循环还没走到的地方先不显示，否则结构一重建就整段「跳」出来
+  const shown = typeof it._shown === 'number' ? Math.max(0, Math.min(full.length, it._shown)) : full.length;
+  const thought = it.thought || '';
+  const prep = it.prep || 0;
+  const box = b.querySelector('details.thinkbox');
+  // 结构已经就位（思考框的有无也对得上）时只改文本节点，不重建整块 HTML
+  if (b.dataset.streaming === '1' && !it.image && !it.video && !it.attName &&
+      (!!box === !!thought)) {
+    const body = b.querySelector('.stream-body');
+    if (body) {
+      body.textContent = full.slice(0, shown);
+      if (box) syncThinkbox(b, thought, !full);
+      // 准备进度就挂在这一行小字上；结构没变也照样更新，不然字数会停在第一次
+      const p = b.querySelector('.prep');
+      if (prep) {
+        if (p) p.textContent = prepLabel(prep);
+        else b.insertAdjacentHTML('beforeend', '<div class="prep">' + esc(prepLabel(prep)) + '</div>');
+      } else if (p) p.remove();
+      return;
+    }
+  }
+  const prevThink = b.querySelector('details.thinkbox');
+  const touched = b.dataset.thinkTouched === '1';
+  const open = touched ? !!(prevThink && prevThink.open) : !it.text;
+  let html = '';
+  if (it.speaker) html += '<div class="who">' + esc(it.speaker) + '</div>';
+  else if (it.meta && it.meta !== 'AI' && it.meta !== '你') html += '<div class="who">' + esc(it.meta) + '</div>';
+  if (thought) html += thinkBox(thought, !it.text, open);
+  html += '<div class="stream-body"></div>';
+  if (prep) html += '<div class="prep">' + esc(prepLabel(prep)) + '</div>';
+  b.innerHTML = html;
+  b.dataset.streaming = '1';
+  b.dataset.sThought = thought;
+  const body = b.querySelector('.stream-body');
+  if (body) body.textContent = full.slice(0, shown);
+  if (!full && open) {
+    const tb = b.querySelector('.thinkbody');
+    if (tb) tb.scrollTop = tb.scrollHeight;
+  }
 }
 
 function patchItem(conv, m) {
@@ -554,14 +858,31 @@ function patchItem(conv, m) {
     if (m.thinking != null) it.thinking = m.thinking;
     if (m.opacity != null) it.opacity = m.opacity;
     if (m.thought != null) it.thought = m.thought;
+    if (m.prep != null) it.prep = m.prep;
     // 拆分任务的子任务卡片是先落一张空的、跑完再回填产出的，所以这两项必须能更新
     if (m.toolDetail != null) it.toolDetail = m.toolDetail;
     if (m.toolSummary != null) it.toolSummary = m.toolSummary;
     if (m.model != null) it.model = m.model;
+    if (m.done) it.done = true;
   }
   const row = findRow(conv, m.id);
   if (!row) return;
+  if (m.done) {
+    // 收尾帧：流式期间是纯文本，这里切回完整 Markdown 渲染。
+    // 但如果打字循环还差最后几个字，先让它吐完（最多几十毫秒），别整段「跳」出来。
+    if (it && typeof it._shown === 'number' && it._shown < String(it.text || '').length) {
+      it._pendingDone = true;
+      typing.set(m.id, it);
+      if (!typeRaf) typeRaf = requestAnimationFrame(stepTyping);
+      return;
+    }
+    const b = row.querySelector('.bubble');
+    if (b) delete b.dataset.streaming;
+    typing.delete(m.id);
+  }
+  const b0 = row.querySelector('.bubble');
   if (row.dataset.gkind) paintGroup(row, row.dataset.gkind, groupRowItems(row));
+  else if (it && b0 && b0.dataset.streaming === '1') paintStreamBubble(row, it);  // 正在打字：别全量重渲染把字跳完
   else paintBubble(row, it || m);
 }
 
@@ -724,12 +1045,45 @@ function closePops(except) {
     if (el) el.classList.add('hidden');
   });
 }
+/* 弹出面板按输入卡片定位：CSS 里 bottom: calc(100% + 10px) 是锚在 #composer 上的，
+   空会话时 #composer 撑满整个聊天区（输入框居中），面板会被顶到屏幕外（模型菜单错位）。
+   每次打开时按 .compose-box 的实时位置算偏移：模型 / 用量面板贴卡片右上角上方，
+   技能面板贴卡片左上角上方。 */
+function placePop(el) {
+  const box = document.querySelector('.compose-box');
+  const comp = document.getElementById('composer');
+  if (!el || !box || !comp) return;
+  const cr = comp.getBoundingClientRect(), br = box.getBoundingClientRect();
+  const gap = 10, inset = 8;
+  // 空会话时输入框上方还有模式选择条：面板要躲到它上面，别压住它
+  let top = br.top;
+  const cm = document.getElementById('convModeTop');
+  if (cm && getComputedStyle(cm).display !== 'none') top = Math.min(top, cm.getBoundingClientRect().top);
+  el.style.bottom = Math.round(cr.bottom - top + gap) + 'px';
+  // 上方空间不够时压低面板高度（.pop-body 自己滚动），别让面板顶出屏幕上沿
+  const avail = Math.max(120, top - gap - 8);
+  el.style.maxHeight = Math.round(Math.min(avail, innerHeight * 0.64, 540)) + 'px';
+  if (el.classList.contains('skill-pop')) {
+    el.style.right = 'auto';
+    el.style.left = Math.round(br.left - cr.left + inset) + 'px';
+  } else {
+    el.style.left = 'auto';
+    el.style.right = Math.round(cr.right - br.right + inset) + 'px';
+  }
+}
+function placeOpenPops() {
+  ['ctxPanel', 'skillPanel', 'modelPanel'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) placePop(el);
+  });
+}
 function togglePop(id) {
   const el = document.getElementById(id);
   if (!el) return false;
   const willOpen = el.classList.contains('hidden');
   closePops(willOpen ? id : null);
   el.classList.toggle('hidden', !willOpen);
+  if (willOpen) placePop(el);
   return willOpen;
 }
 
@@ -800,15 +1154,35 @@ function paintModelPanel() {
   const kw = ((document.getElementById('modelSearch') || {}).value || '').trim().toLowerCase();
   const all = apiModelList || [];
   const hits = kw ? all.filter(m => (m.id + ' ' + (m.label || '')).toLowerCase().includes(kw)) : all;
-  hint.textContent = all.length
-    ? '共 ' + all.length + ' 个模型（带星标的是免费）· 当前 ' + (cur || '未设置') +
-      (ctxData ? ' · 窗口 ' + fmtTok(ctxData.window) : '')
+  // 混合 Agent 也当成「模型」列出来：它本来就是一套模型绑定，从这儿切比翻设置快得多。
+  const agents = (s.hybridAgents || []).filter(a => a && a.name);
+  const activeAgent = s.activeHybrid || '';
+  const agentHits = kw ? agents.filter(a => (a.name + ' ' + (a.chatModel || '')).toLowerCase().includes(kw)) : agents;
+  hint.textContent = (all.length || agents.length)
+    ? (agents.length ? agents.length + ' 个混合 Agent · ' : '') +
+      all.length + ' 个模型（带星标的是免费）· 当前 ' +
+      (activeAgent && agents.find(a => a.id === activeAgent) ? (agents.find(a => a.id === activeAgent).name + ' / ') : '') +
+      (cur || '未设置') + (ctxData ? ' · 窗口 ' + fmtTok(ctxData.window) : '')
     : (s.apiKey ? '还没有模型列表，点这里重新拉取。' : '还没绑定 API Key —— 先去设置里填供应商。');
-  if (!hits.length) {
-    list.innerHTML = '<div class="sk-empty">' + (all.length ? '没有匹配的模型。' : '') + '</div>';
+  if (!hits.length && !agentHits.length) {
+    list.innerHTML = '<div class="sk-empty">' + (all.length || agents.length ? '没有匹配的模型。' : '') + '</div>';
     return;
   }
-  list.innerHTML = hits.slice(0, 400).map(m => {
+  let html = '';
+  if (agentHits.length) {
+    html += '<div class="mgroup">混合 Agent · 一点切整套（对话 + 看图 + 画图…）</div>' +
+      agentHits.map(a => {
+        const on = a.id === activeAgent;
+        const slots = a.hidden ? '内置 · 六个槽位由官方调度'
+          : [a.chatModel, a.visionModel, a.imageModel].filter(Boolean).slice(0, 3).join(' · ');
+        return '<div class="mrow agent' + (on ? ' cur' : '') + '" data-agent="' + esc(a.id) + '" title="' + esc(a.name + '：' + (a.apiUrl || '内置')) + '">' +
+          '<span class="m-left"><span class="mname">' + esc(a.name) + '</span>' +
+            '<span class="msub">' + esc(slots || '') + '</span></span>' +
+          '<span class="mtag">' + (on ? '使用中' : '') + '</span></div>';
+      }).join('');
+    if (hits.length) html += '<div class="mgroup">单个模型 · 只换对话模型（退出混合 Agent）</div>';
+  }
+  html += hits.slice(0, 400).map(m => {
     const isCur = m.id === cur;
     const name = (m.label && m.label !== m.id) ? m.label + '　·　' + m.id : m.id;
     // 图标按模型名认品牌：列表一眼能分出这是哪家的模型，比一串英文 id 好扫。
@@ -817,6 +1191,7 @@ function paintModelPanel() {
       '<span class="m-left">' + logo + '<span class="mname">' + (m.free ? ' ' : '') + esc(name) + '</span></span>' +
       '<span class="mtag">' + (isCur ? '当前' : '') + '</span></div>';
   }).join('');
+  list.innerHTML = html;
 }
 
 function fmtTok(n) {
@@ -845,6 +1220,36 @@ function maybeRefreshModels() {
 /* ---------------- Worker 会话 ----------------
    Worker 看不到主对话，也看不到别的 Worker：它收到的任务 + 自己的产出就是全部上下文。
    点开看这个，才分得清「它真干了活」和「它只是被派了个活」。 */
+/* 写入卡上的「撤销这次写入」。
+   每次覆盖/新建文件之前，内核已经把原样存成检查点；这个按钮就是把那一格退回来，
+   不经过模型、不消耗 token —— 改坏了不用再求 AI「帮我还原」。 */
+function undoWriteBtn(seq, sid, summary) {
+  const b = document.createElement('button');
+  b.className = 'btn sm cp-undo';
+  b.type = 'button';
+  b.textContent = '撤销这次写入';
+  b.title = '把文件退回这次写入之前的样子（检查点 #' + seq + '，回退本身也会留一格，退错了还能再退）';
+  b.onclick = async ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    const name = String(summary || '').replace(/^已写入[：:]\s*/, '').split(/[（(]/)[0].trim();
+    if (!confirm('把 ' + (name || '这个文件') + ' 退回写入之前的样子？\n\n检查点 #' + seq + '，回退后还能再退回来。')) return;
+    b.disabled = true;
+    try {
+      const r = await call('restoreCheckpoint', { sid: Number(sid) || 0, seq: Number(seq) });
+      if (r && r.ok === false) {
+        b.disabled = false;
+        toast('撤销失败：' + (r.err || '未知错误'), 'error');
+      } else {
+        b.textContent = '已撤销';
+      }
+    } catch (e) {
+      b.disabled = false;
+      toast('撤销失败：' + (e && e.message || e), 'error');
+    }
+  };
+  return b;
+}
+
 function workerOpenBtn(sid) {
   const b = document.createElement('button');
   b.className = 'btn sm worker-open';
@@ -1190,6 +1595,7 @@ function handleEvent(m) {
       S.version = m.version || ''; S.theme = m.theme;
       // 内部构建号 + 代号（v3.2.3 · nebula.4）：同版本号重新打包时，靠它说明手上是哪一次构建
       S.versionFull = m.display || S.version;
+      S.previewNotice = m.previewNotice || '';
       S.build = m.build || 0; S.code = m.code || '';
       S.settings = m.settings || {}; S.prompts = m.prompts || [];
       S.clusterTemplates = m.clusterTemplates || []; S.skills = m.skills || [];
@@ -1203,31 +1609,71 @@ function handleEvent(m) {
       S.pet = m.pet !== false; S.update = m.update || null;
       applySettings();
       setTabUI(m.tab || 0);
-      S.convs = m.convs || []; S.conv = m.conv; S.items = m.items || [];
+      S.convs = m.convs || []; S.conv = m.conv; S.items = (m.items || []).map(x => ({ ...x, done: true }));
       S.agents = m.agents || [];
       renderConvs(); renderItems(); renderAgents(); renderStatus(m.status);
       setTodo(m.todo);
       if (S.update) showUpdatePill(S.update);
+      // 启动时也要按当前会话的模式对一次：上次退出停在设计会话，冷启动后
+      // boot 里只把 S.conv 换掉、没人调 syncConvMode，设计/工作流按钮就一直藏在 HTML 默认的
+      // hidden 里，得先切一次别的对话再切回来才出现（用户 2026-12-13 报的 bug）。
+      syncConvMode();
       document.title = 'deepsleep v' + (S.versionFull || S.version);
       break;
     case 'tab':
+      // 集群页签在界面上已经撤掉（见 setTabUI）：内核里 kind=2 的会话还在，
+      // 但它的 tab/conv 事件不能把「AI 助手」这一页顶掉，否则另一条会话的消息会突然串进来
+      if (m.tab === 1) break;
       setTabUI(m.tab || 0);
-      S.convs = m.convs || []; S.conv = m.conv; S.items = m.items || [];
+      S.convs = m.convs || []; S.conv = m.conv; S.items = (m.items || []).map(x => ({ ...x, done: true }));
       S.agents = m.agents || [];
       renderConvs(); renderItems(); renderAgents(); renderStatus(m.status);
+      syncConvMode();
       break;
     case 'convs':
       if (m.tab != null && m.tab !== S.tab) break;
       S.convs = m.convs || []; renderConvs();
       break;
     case 'conv':
+      // 同上：集群会话的整页替换事件一律不认，避免把当前对话的列表换掉
+      if (m.tab === 1) break;
       if (m.tab != null) setTabUI(m.tab);
-      S.convs = m.convs || []; S.conv = m.conv; S.items = m.items || [];
+      S.convs = m.convs || []; S.conv = m.conv; S.items = (m.items || []).map(x => ({ ...x, done: true }));
       S.agents = m.agents || [];
       renderConvs(); renderItems(); renderAgents();
       if (m.status) renderStatus(m.status);
       setTodo(m.todo);
+      syncConvMode();
+      // 换会话：排队条要跟着换。先把旧的抹掉再问内核要这一条的队列，
+      // 否则会短暂挂着上一个会话的排队消息。
+      S.queue = { queued: 0, guidance: 0, items: [] };
+      paintQueue();
+      call('queueGet', { sid: (S.conv || {}).sid || 0 });
       break;
+    case 'design':
+      if (!S.conv || m.conv !== S.conv.sid) break;
+      if (m.item) {
+        S.designs = [m.item, ...S.designs.filter(x => x.id !== m.item.id)];
+        renderDesigns();
+        // 新稿出来就自动把面板亮出来：设计模式下最重要的反馈就是「看到东西」
+        $('#designPanel')?.classList.remove('hidden');
+      }
+      break;
+    case 'designs':
+      if (!S.conv || m.conv !== S.conv.sid) break;
+      S.designs = m.items || [];
+      renderDesigns();
+      break;
+    /* ---- 视频工作流 ---- */
+    case 'workflows': wfOnList(m); break;
+    case 'workflow': wfOnDoc(m); break;
+    case 'wfSaved': wfOnSaved(m); break;
+    case 'wfNode': wfOnNode(m); break;
+    case 'wfRun': wfOnRun(m); break;
+    case 'wfExport': wfOnExport(m); break;
+    case 'wfUpload': wfOnUpload(m); break;
+    case 'wfMedia': wfOnMedia(m); break;
+    case 'runtime': renderRuntime(m.info); break;
     case 'agents':
       if (m.kind !== 2) break;
       if (m.conv != null && S.conv && m.conv !== S.conv.sid) break;
@@ -1241,6 +1687,8 @@ function handleEvent(m) {
       if (m.conv == null || !S.conv || m.conv === S.conv.sid) setTodo(m);
       break;
     case 'delta': updateText(m.conv, m.id, m.text); break;
+    // 工具调用参数还在生成：只报「已准备多少字」，这段原文不显示（满屏花括号没人看得懂）
+    case 'prep': setPrep(m.conv, m.id, m.chars); break;
     case 'msgUpdate': patchItem(m.conv, m); break;
     case 'msgRemove': removeItem(m.conv, m.id); break;
     case 'status': if (m.kind === kind() && (m.conv == null || !S.conv || m.conv === S.conv.sid)) renderStatus(m); break;
@@ -1263,7 +1711,7 @@ function handleEvent(m) {
       // （重载会丢掉正在输入的文字、折叠状态和滚动位置）。
       toast(m.id ? '皮肤已应用到当前模式' : '已关闭皮肤，恢复当前模式的默认样式');
       break;
-    case 'settings': S.settings = m.settings || {}; applySettings(); if (modalName === 'settings') openSettings(m.settings, settingsTab); break;
+    case 'settings': S.settings = m.settings || {}; applySettings(); if (modalName === 'settings') reopenSettingsSoon(settingsTab); break;
     // 混合 Agent：列表 / 账号 / 额度 / 测通结果都由内核推过来，直接把那一页重画
     case 'hybrid':
     case 'hybridTest':
@@ -1271,13 +1719,26 @@ function handleEvent(m) {
       if (m.ev === 'hybrid') { S.hybrid = m; paintLoginBtn(); }
       else if (m.ev === 'hybridTest') S.hybridTest = m;
       else S.gatewayUsage = m;
-      if (modalName === 'settings' && settingsTab === 0) openSettings(S.settings, 0);
+      if (modalName === 'settings' && settingsTab === 0) reopenSettingsSoon(0);
       else if (modalName === 'login' && m.ev === 'gatewayUsage') openLogin();
       break;
     case 'gatewayAuth':
       paintLoginBtn();
       if (modalName === 'login') { if (m.loggedIn) closeModal(); else openLogin(); }
-      else if (m.loggedIn && modalName === 'settings') openSettings(S.settings, 0);
+      else if (m.loggedIn && modalName === 'settings') reopenSettingsSoon(0);
+      break;
+    // DeepSeek 官方账号（自己的账号，不是 DeepSleep 网关）：状态只在设置页第一页显示
+    case 'dsAccount':
+      S.dsAccount = m.account || {};
+      if (modalName === 'settings' && settingsTab === 0) reopenSettingsSoon(0);
+      break;
+    case 'dsLogin':
+      if (m.ok === false) toast('DeepSeek 登录失败：' + (m.error || '未知错误'), 'error');
+      break;
+    // 运行轨迹：只更新轨迹窗口，别的弹窗不受影响
+    case 'traces':
+      S.traces = m;
+      if (modalName === 'traces') paintTraces(m);
       break;
     case 'syncState': {
       // 只改那一行文字，不重画整页 —— 否则正在输入的框会被清空
@@ -1340,14 +1801,21 @@ function handleEvent(m) {
       if (m.phase === 'waiting') break;   // 只是「窗口已开」的进度提示
       if (m.ok) {
         // Key 内核已经落盘了，这里把界面同步过来，让用户看得见填了什么
-        if ($('#apiKey')) $('#apiKey').value = '••••••••（已保存，尾号 ' + (m.keyTail || '') + '）';
+        const isDs = m.keyTail === 'dsh';
+        if ($('#apiKey')) {
+          // 这里必须写真正的哨兵值：输入框会被「保存」原样读走，
+          // 写一句中文说明进去就会变成下一次请求的 Key。
+          $('#apiKey').value = isDs ? 'dsh:' : ('••••••••（已保存，尾号 ' + (m.keyTail || '') + '）');
+        }
         if ($('#apiUrl')) $('#apiUrl').value = m.url || '';
         if (m.format && $('#apiFormat')) $('#apiFormat').value = m.format;
         if (out) {
           // 用主题变量，换配色也不用改这里；写死绿色在浅底上会发灰
           out.style.color = 'var(--blue)';
-          out.textContent = '已绑定 ' + m.provider + '，Key 已保存（尾号 ' + (m.keyTail || '') + '）。'
-            + '下面已经自动拉回模型列表，挑一个再点「保存」即可。';
+          out.textContent = isDs
+            ? ('已登录 ' + m.provider + '，主模型已切到账号额度（余额按官网账号算，不用 API Key）。')
+            : ('已绑定 ' + m.provider + '，Key 已保存（尾号 ' + (m.keyTail || '') + '）。'
+               + '下面已经自动拉回模型列表，挑一个再点「保存」即可。');
         }
       } else if (out) {
         out.style.color = '#c0392b';
@@ -1368,11 +1836,11 @@ function handleEvent(m) {
       break;
     case 'workers':
       if (S.settings) S.settings.workers = m.list || [];
-      if (modalName === 'settings' && settingsTab === 1) openSettings(S.settings, 1);
+      if (modalName === 'settings' && settingsTab === 1) reopenSettingsSoon(1);
       break;
     case 'connectors':
       if (S.settings) S.settings.connectors = m.list || [];
-      if (modalName === 'settings' && settingsTab === 1) openSettings(S.settings, 1);
+      if (modalName === 'settings' && settingsTab === 1) reopenSettingsSoon(1);
       break;
     case 'connectorLogin': showConnectorLogin(m); break;
     case 'routeDecision': showRouteDecision(m); break;
@@ -1390,20 +1858,73 @@ function handleEvent(m) {
       break;
     case 'triggers':
       if (S.settings) S.settings.triggers = m.list || [];
-      if (modalName === 'settings' && settingsTab === 1) openSettings(S.settings, 1);
+      if (modalName === 'settings' && settingsTab === 1) reopenSettingsSoon(1);
       break;
     case 'updateLatest': S.update = null; $('#btnUpdate').classList.add('hidden'); toast(m.text); break;
     case 'updateProgress': updateProgress(m.percent, m.status); break;
     case 'updateStatus': updateProgress(null, m.text, m.done); break;
     case 'restarting': restarting(); break;
     case 'openMain': call('showWindow'); break;
+    // 文心通道撞上百度安全验证：直接把后台浏览器窗口挪出来，用户过一次就能继续
+    case 'wenxinNeedUser': {
+      toast((m.text || '文心需要你处理一下') + '：浏览器窗口已经打开，处理完回到这里重发就行', 'error');
+      call('wenxinReveal');
+      break;
+    }
     case 'pet': S.pet = !!m.enabled; if (modalName === 'settings') applySettings(); break;
-    case 'hostInfo': S.host = m; if (modalName === 'settings') openSettings(); break;
+    // hostInfo 是握手里的一次性信息，设置页里没有它的位置。
+    // 原来这里 if (modalName === 'settings') openSettings()，等于每来一次事件就把弹窗整个重建一遍。
+    case 'hostInfo': S.host = m; break;
     case 'coreLog': {
       const b = $('#coreLogBox');
       if (b) { b.textContent = (b.textContent + '\n' + m.text).split('\n').slice(-8).join('\n'); b.scrollTop = b.scrollHeight; }
       break;
     }
+    // ---- 本机 AI / 配置导入 / 归档 / 引导排队 ----
+    // 本机 AI / 配置导入 / 归档：数据到了就地重画那一块，绝不重开弹窗。
+    // 以前这里写的是 openSettings(...)：openSettings 一执行又会去 call('localAiList')/('archiveList')，
+    // 事件回来再 openSettings —— 弹窗无限重建，看上去就是「设置页狂闪」。同一个坑 hostInfo 也在。
+    case 'localAi': S.localAgents = m.list || []; refreshSettingsSub(); break;
+    case 'localAiPresets': S.aiPresets = m.list || []; refreshSettingsSub(); break;
+    case 'agentConfigScan': S.agentConfigs = m.list || []; refreshSettingsSub(); break;
+    case 'localAiTest': {
+      const st = $('#laTestResult');
+      if (st) {
+        st.textContent = m.ok ? ('可用 · ' + (m.reply || '').slice(0, 120)) : ('失败：' + (m.error || '未知'));
+        st.style.color = m.ok ? '' : '#c0392b';
+      }
+      break;
+    }
+    // 关联豆包本体：检测结果就地重画；拉到的模型走 doubaoModels 分支
+    case 'doubaoInfo': S.doubao = m.info || {}; refreshSettingsSub(); break;
+    case 'doubaoModels': {
+      S.doubaoModels = m;
+      if (m.ok) toast('已从豆包本体拉到 ' + m.count + ' 个模型，模型下拉已更新。');
+      releaseBtn('btnDoubaoModels');
+      refreshSettingsSub();
+      break;
+    }
+    // 豆包网关：把本机豆包 CLI 包成 OpenAI 兼容端点
+    case 'doubaoGateway':
+      S.doubaoGw = m.data || {};
+      if (m.data && m.data.running && m.data.modelCount != null) {
+        // 网关启动后同步一次模型下拉
+      }
+      releaseBtn('btnDoubaoGwStart'); releaseBtn('btnDoubaoGwModels');
+      refreshSettingsSub();
+      break;
+    case 'doubaoGatewayModels':
+      releaseBtn('btnDoubaoGwModels');
+      if ((m.list || []).length) toast('已从豆包 CLI 拉到 ' + m.list.length + ' 个模型。');
+      break;
+    case 'archiveList': S.archives = m.list || []; refreshSettingsSub(); break;
+    case 'archive': toast(m.archived ? ('已归档「' + (m.title || '对话') + '」· 到设置 → 本机 AI / 归档里找回') : ('已恢复「' + (m.title || '对话') + '」')); break;
+    case 'promptQueue': S.queue = { queued: m.queued || 0, guidance: m.guidance || 0, items: m.items || [] }; paintQueue(); break;
+  }
+  // 扩展点：voice.js 这类独立模块在这里挂自己的事件处理，不要再去覆盖 window.handleEvent。
+  // 覆盖式接管依赖「谁后加载」，脚本一乱序就会被反过来盖掉，语音事件从此全丢。
+  if (typeof window.DSHandleEvent === 'function') {
+    try { window.DSHandleEvent(m); } catch (e) { uiLog && uiLog('语音事件处理失败:' + e); }
   }
 }
 
@@ -1448,6 +1969,7 @@ function menuAt(x, y, items) {
 function closeMenu() { if (curMenu) { curMenu.remove(); curMenu = null; } }
 addEventListener('click', closeMenu, true);
 addEventListener('resize', closeMenu);
+addEventListener('resize', placeOpenPops);
 
 function convMenu(ev, c) {
   menuAt(ev.clientX, ev.clientY, [
@@ -1455,6 +1977,7 @@ function convMenu(ev, c) {
     { text: '上移', fn: () => call('moveConv', { sid: c.sid, dir: -1 }) },
     { text: '下移', fn: () => call('moveConv', { sid: c.sid, dir: 1 }) },
     { sep: true },
+    { text: c.archived ? '取消归档' : '归档对话', fn: () => call('archiveConv', { sid: c.sid, archived: !c.archived }) },
     { text: '重命名…', fn: () => renameBox(c) },
     { text: '删除', fn: () => confirmBox('删除对话', '确认删除「' + c.title + '」？删除后不可恢复。', () => call('deleteConv', { sid: c.sid }), '删除') },
   ]);
@@ -1474,9 +1997,12 @@ function renameBox(c) {
 }
 /* ---------------- 弹窗骨架 ---------------- */
 let modalName = '';
+let tracesTimer = null;   // 轨迹窗口的自动刷新定时器（关窗时停掉）
 // internal=true 表示是 openModal 内部在换弹窗，不算「用户自己关掉的」
 function closeModal(internal) {
   const wasUpdate = modalName === 'update';
+  // 轨迹窗口是每 3 秒自己刷一次：关掉就把定时器停掉，不然它在后台一直发命令
+  if (tracesTimer) { clearInterval(tracesTimer); tracesTimer = null; }
   if (activeAsk && modalName.indexOf('ask:') === 0) {
     const id = activeAsk;
     activeAsk = null;
@@ -1519,11 +2045,14 @@ function openModal(name, title, buttons) {
 function field(label, id, value, type, hint) {
   const d = document.createElement('div');
   d.className = 'field';
-  const t = type === 'textarea' ? 'textarea' : 'input';
-  d.innerHTML = '<label for="' + id + '">' + esc(label) + '</label>' +
-    (type === 'select'
-      ? '<select id="' + id + '"></select>'
-      : '<' + t + ' id="' + id + '" type="' + (type || 'text') + '">') +
+  // textarea 必须显式闭合：以前写成 "<textarea ...>"，提示文字会被当成它的正文塞进去，
+  // 结果输入框是空的、提示跑到框里，还查不到（这个坑对「自定义请求体」这种多行框最致命）。
+  const tag = type === 'select'
+    ? '<select id="' + id + '"></select>'
+    : type === 'textarea'
+      ? '<textarea id="' + id + '"></textarea>'
+      : '<input id="' + id + '" type="' + (type || 'text') + '">';
+  d.innerHTML = '<label for="' + id + '">' + esc(label) + '</label>' + tag +
     (hint ? '<div class="hint">' + esc(hint) + '</div>' : '');
   const el = d.querySelector('#' + id);
   if (type !== 'select') el.value = value == null ? '' : value;
@@ -1544,6 +2073,37 @@ function hintEl(text) {
 }
 function val(id) { const e = $('#' + id); return e ? e.value.trim() : ''; }
 function chk(id) { const e = $('#' + id); return !!(e && e.checked); }
+
+/* 「自定义请求体」输入框：一个 JSON 对象，合并进每次对话请求。
+   留空 = 完全不改请求，所以这个功能不配也能用。 */
+function extraBodyField(value) {
+  const d = field('自定义请求体（JSON 对象，可选）', 'extraBody', value || '', 'textarea',
+    '合并进每次对话请求：同名键覆盖，嵌套对象递归合并，数组整体替换。例：{"top_k": 40}。留空 = 不改请求。');
+  const el = d.querySelector('#extraBody');
+  if (el) {
+    el.rows = 4;
+    el.placeholder = '{"top_k": 40}';
+    el.style.fontFamily = 'ui-monospace, Consolas, monospace';
+    el.style.fontSize = '12px';
+  }
+  const tip = document.createElement('div');
+  tip.className = 'hint';
+  d.appendChild(tip);
+  if (el) el.addEventListener('blur', () => {
+    const t = (el.value || '').trim();
+    if (!t) { tip.textContent = ''; return; }
+    try {
+      const o = JSON.parse(t);
+      if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('顶层必须是一个对象');
+      tip.textContent = '✓ JSON 合法，会合并进请求';
+      tip.style.color = 'var(--ok, #16a34a)';
+    } catch (err) {
+      tip.textContent = '✗ 不是合法的 JSON 对象：' + err.message;
+      tip.style.color = 'var(--bad, #d93025)';
+    }
+  });
+  return d;
+}
 
 /* ---------------- 记忆 ---------------- */
 function openMemory(m) {
@@ -1895,9 +2455,9 @@ function renderModelPicker() {
    现在顶部就有一个按钮，点开直接搜、直接切；列表没拉过就自动拉一次。 */
 function modelShortName() {
   const st = S.settings || {};
-  // 内置「默认」不露模型名：顶栏只写「默认」，用户不需要知道后台调了哪家模型
-  if (st.modelHidden) return st.effectiveName || '默认';
-  // effectiveModel 才是内核真正在用的那个（没填 Key 时是内置「默认」Agent 的模型）
+  // 没有任何可用模型（没 Key、没登录账号）：别把设置里的旧模型名当成「正在用」
+  if (st.modelHidden) return st.effectiveName || '未配置';
+  // effectiveModel 才是内核真正在用的那个
   const m = String(st.effectiveModel || st.apiModel || '');
   if (!m) return '模型';
   return m.length > 22 ? m.slice(0, 21) + '…' : m;
@@ -1915,7 +2475,7 @@ function renderModelLabel() {
   const btn = $('#btnModel');
   if (btn) {
     const b = window.DSBrand && id ? DSBrand.of(id) : null;
-    btn.title = hidden ? '当前：默认（内置融合 Agent，免配置）'
+    btn.title = hidden ? '还没配置模型：去设置绑定供应商，或登录 DeepSeek 账号（免 Key）'
       : id ? (b ? b.n + ' · ' + id : id) : '切换模型（列表联网获取，不用去设置里翻）';
   }
 }
@@ -1928,7 +2488,7 @@ function openModelPicker() {
   const head = document.createElement('div');
   head.className = 'hint';
   head.textContent = s.modelHidden
-    ? '当前：默认（内置融合 Agent，免配置）'
+    ? '当前：未配置（去设置绑定供应商，或登录 DeepSeek 账号）'
     : '当前：' + (s.apiModel || '（未设置）') + '　·　' + (s.apiUrl || '');
   body.appendChild(head);
 
@@ -1982,7 +2542,7 @@ function openModelPicker() {
   if (!apiModelList || apiModelSource !== String(s.apiUrl || '')) {
     if (!s.apiKey) {
       status.textContent = s.modelHidden
-        ? '正在用内置「默认」，直接聊就行。想换成自己的模型，先去设置里绑一个供应商。'
+        ? '还没有配置模型 —— 去设置绑定一个供应商，或登录 DeepSeek 账号（免 Key）。'
         : '还没有配置 API Key —— 先去设置里绑定一个供应商。';
       return;
     }
@@ -2086,7 +2646,7 @@ function openLogin() {
     return;
   }
 
-  note('登录后每天 100 万 token、2 张图，额度跟着账号走，换电脑不丢。不登录也能用：5 个会话、每个会话最多 10 条。');
+  note('登录后额度按 DeepSleep 账号算，换电脑不丢。注意：官方网关（含原来的「默认」Agent）已不默认启用 —— 不想花这份钱的话，直接用设置里的「DeepSeek 官方账号」登录（免 API Key）或自己填一家供应商的 Key。');
 
   const r1 = rows();
   const email = inp('你的邮箱', 'email', 'lgEmail');
@@ -2149,6 +2709,123 @@ function openLogin() {
   note('还没设过密码？先用验证码登录一次，登录后在 设置 → 混合 Agent 里就能设，以后免等邮件。');
 }
 
+/* ---------------- 运行轨迹 ---------------- */
+// 每次工具调用 / 模型调用都写进 data/traces/<日期>.jsonl。这个窗口只是那只文件的视图：
+// 排查「刚才那步为什么失败」时，聊天记录只有一个气泡，这里才有耗时、退出码和先后顺序。
+let traceState = { kind: '', failed: false };
+
+function openTraces() {
+  traceState = { kind: '', failed: false };
+  const body = openModal('traces', '运行轨迹', [
+    { t: '打开文件夹', fn: () => { call('tracesOpen'); return false; } },
+    { t: '关闭' },
+  ]);
+  body.innerHTML =
+    '<div class="tr-bar">' +
+      '<select id="trDate" class="hin"></select>' +
+      '<select id="trKind" class="hin">' +
+        '<option value="">全部类型</option>' +
+        '<option value="tool">工具调用</option>' +
+        '<option value="llm">模型调用</option>' +
+      '</select>' +
+      '<label class="tr-chk"><input type="checkbox" id="trFail"><span>只看失败</span></label>' +
+      '<span class="grow"></span>' +
+      '<button id="trRefresh" class="btn sm">刷新</button>' +
+    '</div>' +
+    '<div id="trHint" class="hquota">正在读取…</div>' +
+    '<div id="trList" class="tr-list"></div>';
+
+  const load = () => call('tracesGet', {
+    date: $('#trDate') ? $('#trDate').value : '',
+    kind: traceState.kind,
+    failed: traceState.failed,
+    limit: 300,
+  });
+  const kindSel = $('#trKind'), failChk = $('#trFail'), dateSel = $('#trDate');
+  kindSel.onchange = e => { traceState.kind = e.target.value; load(); };
+  failChk.onchange = e => { traceState.failed = e.target.checked; load(); };
+  dateSel.onchange = e => load();
+  $('#trRefresh').onclick = load;
+  load();
+
+  if (tracesTimer) clearInterval(tracesTimer);
+  tracesTimer = setInterval(() => {
+    if (modalName !== 'traces') { clearInterval(tracesTimer); tracesTimer = null; return; }
+    load();
+  }, 3000);
+}
+
+function paintTraces(m) {
+  const list = $('#trList');
+  if (!list) return;
+
+  // 日期下拉：只在「有哪几天」变化时重建，别打断用户正在选的那一项
+  const days = m.days || [];
+  const sel = $('#trDate');
+  const want = String(m.date || '');
+  const sig = days.join(',');
+  if (sel && sel.dataset.sig !== sig) {
+    sel.dataset.sig = sig;
+    const opts = days.length ? days.slice() : [want];
+    if (want && opts.indexOf(want) < 0) opts.unshift(want);
+    const today = new Date();
+    const todayStr = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0') +
+      '-' + String(today.getDate()).padStart(2, '0');
+    sel.innerHTML = opts.map(d =>
+      '<option value="' + esc(d) + '">' + esc(d === todayStr ? d + '（今天）' : d) + '</option>').join('');
+    sel.value = want || opts[0] || '';
+  }
+
+  const rows = m.rows || [];
+  const hint = $('#trHint');
+  if (hint) {
+    hint.textContent = rows.length
+      ? ('最近 ' + rows.length + ' 条' + (m.failed ? ' · 只看失败' : '') +
+         (m.kind ? ' · 只看' + (m.kind === 'tool' ? '工具' : '模型') : '') +
+         ' · 每 3 秒自动刷新')
+      : '这段时间还没有记录。轨迹按天写在 ' + (m.dir || 'data/traces') + '，跑一次任务就有了。';
+  }
+
+  // 内容没变就不重画：每 3 秒清一次 DOM 会让滚动位置和选中文字都丢掉
+  const rowSig = rows.map(r => r.t + '|' + r.name + '|' + (r.ok ? 1 : 0)).join(';');
+  if (list.dataset.sig === rowSig) return;
+  list.dataset.sig = rowSig;
+  const keep = list.scrollTop;
+
+  list.innerHTML = rows.map(r => {
+    const ok = r.ok !== false;
+    const kind = r.kind === 'llm' ? '模型' : (r.kind === 'tool' ? '工具' : (r.kind || '—'));
+    const time = String(r.t || '').slice(11, 19);
+    const title = [r.arg, r.note, r.outChars ? ('输出 ' + r.outChars + ' 字') : '']
+      .filter(Boolean).join('\n');
+    return '<div class="tr-row' + (ok ? '' : ' bad') + '" title="' + esc(title) + '">' +
+      '<span class="tr-t">' + esc(time) + '</span>' +
+      '<span class="tr-k' + (r.kind === 'llm' ? ' k-llm' : '') + '">' + esc(kind) + '</span>' +
+      '<span class="tr-n">' + esc(r.name || '') + '</span>' +
+      '<span class="tr-a">' + esc(r.arg || '') + '</span>' +
+      '<span class="tr-ms">' + (r.ms ? esc(String(r.ms)) + ' ms' : '') + '</span>' +
+      '<span class="tr-x">' + (ok ? '' : '✕') + '</span>' +
+      '<span class="tr-sid">#' + (r.sid || 0) + ' · ' + (r.turn || 0) + '</span>' +
+      '</div>';
+  }).join('');
+  list.scrollTop = keep;
+}
+
+/* 设置页重画的闸门：hybrid / gatewayUsage / settings / dsAccount 这些事件常常在同一瞬间一起到，
+   每个都重画一遍，屏幕上就是「点开设置页一直闪」。这里把它们合并成一次。
+   （真正的死循环 —— localAiList → 事件 → 再 openSettings —— 已经改成原地刷新，闸门只抹平打开瞬间的抖动。） */
+let _setRefreshTimer = 0;
+let _setRefreshTab = 0;
+function reopenSettingsSoon(tab) {
+  if (modalName !== 'settings') return;
+  _setRefreshTab = (typeof tab === 'number') ? tab : settingsTab;
+  if (_setRefreshTimer) return;
+  _setRefreshTimer = setTimeout(() => {
+    _setRefreshTimer = 0;
+    if (modalName === 'settings') openSettings(S.settings, _setRefreshTab);
+  }, 120);
+}
+
 function openSettings(fresh, tabIdx) {
   const s = fresh || S.settings || {};
   const body = openModal('settings', '设置', [
@@ -2167,6 +2844,13 @@ function openSettings(fresh, tabIdx) {
     '<button type="button" data-tab="' + i + '">' + t + '</button>').join('');
   // 页签条和页容器要挂在弹窗 body 上（此时 pane 还没定义，别挂错）
   body.appendChild(tabBar);
+  // 预览版提示：内核 boot 带来文案时，在页签上方常驻一条醒目提醒
+  if (S.previewNotice) {
+    const notice = document.createElement('div');
+    notice.className = 'preview-notice';
+    notice.textContent = S.previewNotice;
+    body.insertBefore(notice, tabBar);
+  }
   const panes = [0, 1, 2].map(() => {
     const d = document.createElement('div');
     d.className = 'set-pane';
@@ -2198,7 +2882,7 @@ function openSettings(fresh, tabIdx) {
   // ===== 外部 API：① 选平台 → ② 领 Key 并测试 → ③ 联网选模型 =====
   // 「绑定账号」在各家的技术约束下不可能真做成 OAuth 一键授权（硅基流动等只给控制台建 Key，
   // 不开放第三方应用授权），所以这里做成「半自动三步」：一键跳转申请页 → 粘贴 → 一键测试 + 拉模型列表。
-  sect('① 绑定平台（内置 18 家带免费额度的平台，选中自动填好地址和协议）');
+  sect('① 绑定平台（内置 19 家，第一家是「DeepSeek 官方账号」——登录免 Key）');
   const platWrap = document.createElement('div');
   platWrap.className = 'field';
   platWrap.innerHTML = '<label>平台</label><select id="platform"></select><div class="hint" id="platQuota"></div>';
@@ -2422,6 +3106,7 @@ function openSettings(fresh, tabIdx) {
     $('#apiUrl').value = map[$('#apiFormat').value] || map.openai;
   };
   pane.appendChild(field('API 地址', 'apiUrl', s.apiUrl, 'text', '选平台时已自动填好；只有「自定义平台」才需要手动改。'));
+  pane.appendChild(extraBodyField(s.extraBody));
 
   sect('模型快速预设（离线可用，一步填好地址 + 模型 + 协议）');
   const presetSel = document.createElement('div');
@@ -2468,8 +3153,9 @@ function openSettings(fresh, tabIdx) {
   inst.onclick = () => { closeModal(); call('installOllama'); };
   pane.appendChild(inst);
 
-  // ---- Router / Worker 各自的模型 ----
-  // 同一个设置页配两层：Router 收消息 + 派活，Worker 干活。路由用便宜快的、Worker 用能打的，是很常见的省钱方式。
+  // ---- Worker 的模型 ----
+  // Router 就是主对话本身，用的就是上面的主模型，不再单列（以前单列会把主模型架空）。
+  // Worker 是独立第二路，可以单独指模型：主对话用能打的、子任务用便宜快的，是很常见的省钱方式。
   // 「同源」体现在三处：地址/Key 留空就沿用主接口；模型候选直接复用上面那份模型列表；协议跟着地址走。
   const liveCfg = s.routerLive || {};
   const modelOpts = (apiModelList || [])
@@ -2524,11 +3210,8 @@ function openSettings(fresh, tabIdx) {
     document.getElementById(kind + 'ApiUrl').oninput = sync;
     sync();
   };
-  bindingBlock('Router 模型（常驻·收消息 + 派活）',
-    '发送的每条消息都先到 Router：它决定自己回答，还是按 Worker 名单拆出去并行做。默认跟主模型。',
-    'router', s.router, liveCfg.model);
   bindingBlock('Worker 模型（子任务执行）',
-    '拆分出来的每个 Worker 用它自己的模型跑，上下文彼此隔离。默认跟主模型。',
+    '拆出来的每个 Worker 用独立上下文跑。同样继承混合 Agent 的接口，只填模型名即可单独换模型。Router 就是主对话、用主模型，这里不单列。混合 Agent 档案里自己填了 Worker 模型时，以档案里的为准。',
     'worker', s.worker, liveCfg.workerModel);
 
   // 混合 Agent 是模型配置的唯一入口，放最前面
@@ -2748,8 +3431,9 @@ function openSettings(fresh, tabIdx) {
   pane.appendChild(hintEl('Router 收到消息后，按这里的角色派人：同名角色复用同一个 Worker 会话（沿用上次的产物与上下文），名单外的角色会自动加进来。跑完可以随时删，会话历史仍保留。'));
   const live = s.routerLive || {};
   if (live.sid) {
-    pane.appendChild(hintEl('常驻 Router：会话 #' + live.sid + ' · Router 模型 ' + (live.model || '（跟随主模型）') +
-      ' · Worker 模型 ' + (live.workerModel || '（跟随主模型）') + ' · 名册 ' + (live.workers || 0) + ' 个'));
+    pane.appendChild(hintEl('常驻 Router（就是主会话，用主模型 ' + (live.model || '（未设置）') +
+      '）：会话 #' + live.sid + ' · Worker 模型 ' + (live.workerModel || '（跟随主模型）') +
+      ' · 名册 ' + (live.workers || 0) + ' 个'));
   }
   const seats = s.workers || [];
   if (!seats.length) pane.appendChild(hintEl('名单是空的：下次拆分时会按任务自己建。'));
@@ -2848,6 +3532,39 @@ function openSettings(fresh, tabIdx) {
   };
   trAdd.lastElementChild.appendChild(trBtn);
   pane.appendChild(trAdd);
+
+  sect('运行时包（ffmpeg / Blender）');
+  pane.appendChild(hintEl('安装包只带应用本体，体积小。剪辑合成要 ffmpeg、3D 建模要 Blender，这些单独打包成「运行时包」，下载解压后在这里指一下目录就行——识别到之后，AI 的建模工具会自动连上，导出成片也能合成一条。'));
+  const rtBox = document.createElement('div');
+  rtBox.id = 'rtPackBox';
+  rtBox.className = 'extrow';
+  rtBox.style.flexDirection = 'column';
+  rtBox.style.alignItems = 'stretch';
+  rtBox.innerHTML = '<div class="extinfo"><b>正在检查…</b></div>';
+  pane.appendChild(rtBox);
+  const rtBtns = document.createElement('div');
+  rtBtns.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px';
+  const rtPick = document.createElement('button');
+  rtPick.className = 'btn sm';
+  rtPick.textContent = '选择运行时包目录';
+  rtPick.onclick = () => host({ id: ++seq, cmd: 'runtimePickDir' });
+  const rtZip = document.createElement('button');
+  rtZip.className = 'btn pri sm';
+  rtZip.textContent = '从 zip 安装';
+  rtZip.onclick = () => host({ id: ++seq, cmd: 'runtimePickZip' });
+  const rtOpen = document.createElement('button');
+  rtOpen.className = 'btn sm';
+  rtOpen.textContent = '打开目录';
+  rtOpen.onclick = () => {
+    const d = (S.runtime && S.runtime.dir) || '';
+    if (!d) return toast('还没找到运行时包目录');
+    call('openPath', { path: d });
+  };
+  rtBtns.appendChild(rtZip);
+  rtBtns.appendChild(rtPick);
+  rtBtns.appendChild(rtOpen);
+  pane.appendChild(rtBtns);
+  call('runtimeInfo').catch(() => { });
 
   sect('Blender 连接器');
   pane.appendChild(hintEl('Blender 作为连接器使用。在上面的连接器里点「连接」，连上之后 AI 才有建模工具，能写 bpy 脚本，并按扩展名导出 .blend / .glb / .gltf / .obj / .stl / .fbx。当前：' + (s.blenderPath || '（没连）')));
@@ -2957,9 +3674,23 @@ function openSettings(fresh, tabIdx) {
   };
 
   sect('工具权限 / 能力开关');
+  // 运行轨迹放在这里也留一个入口：顶栏那个图标不一定人人会点，
+  // 而「排查一次失败」通常是从设置页开始的。
+  const trRow = document.createElement('div');
+  trRow.className = 'field';
+  trRow.innerHTML = '<label>运行轨迹</label>' +
+    '<div class="hint">每次工具调用 / 模型调用的时间、耗时、参数和成败，都记在 data/traces 里，保留 14 天。</div>';
+  const traceBtn = document.createElement('button');
+  traceBtn.type = 'button';
+  traceBtn.className = 'btn';
+  traceBtn.textContent = '打开运行轨迹';
+  traceBtn.onclick = () => openTraces();
+  trRow.appendChild(traceBtn);
+  pane.appendChild(trRow);
   const modeSel = document.createElement('div');
   modeSel.className = 'field';
   modeSel.innerHTML = '<label>AI 助手模式</label><select id="setMode">' +
+    '<option value="plan">plan · 只规划（能看不能改）</option>' +
     '<option value="chat">chat · 聊天（不改动电脑）</option>' +
     '<option value="work">work · 命令需确认</option>' +
     '<option value="boom">boom · 全自动（命令免确认）</option></select>';
@@ -2967,6 +3698,50 @@ function openSettings(fresh, tabIdx) {
   $('#setMode').value = s.mode || 'work';
   pane.appendChild(ck('极速模式', 'setFast', s.fast));
   pane.appendChild(ck('网络搜索 / 深度研究', 'setSearch', s.search));
+
+  // ---- 语音：输入 / 输出 ----------------------------------------------
+  // 登录 DeepSeek 账号后这里会自动填好（识别 /tools/asr、合成 /tools/tts），
+  // 也可以换成别家兼容接口；留空就等于不用语音。
+  sect('语音（输入 / 输出）');
+  const voiceBox = document.createElement('div');
+  voiceBox.className = 'field';
+  voiceBox.innerHTML =
+    '<label>语音生成接口（TTS）</label>' +
+    '<select id="ttsModel" class="hin">' +
+      '<option value="stella">stella · 女声（DeepSeek）</option>' +
+      '<option value="tide">tide · 男声（DeepSeek）</option>' +
+    '</select>' +
+    '<input id="ttsApiUrl" type="text" placeholder="https://api.deepseek.com/v1/tools/tts（留空＝按主接口推）">' +
+    '<input id="ttsApiKey" type="password" placeholder="TTS 的 Key（留空＝用登录的 DeepSeek 账号；别家接口才需要填）">' +
+    '<label>语音识别接口（ASR）</label>' +
+    '<input id="asrApiUrl" type="text" placeholder="https://api.deepseek.com/v1/tools/asr（留空＝按主接口推）">' +
+    '<input id="asrApiKey" type="password" placeholder="ASR 的 Key（留空＝用登录的 DeepSeek 账号）">' +
+    '<div class="hint">正文会<strong>边流边念</strong>：每出现一句就合成一句，音频存在 data\\voice 下，' +
+    '气泡上的「重播」下次还能听，不用再花一次额度。顶栏喇叭是硬开关，静音时连请求都不发。' +
+    'DeepSeek 计费 3 元/万字符（汉字算 2 字），一轮最多念 3000 字。</div>';
+  pane.appendChild(voiceBox);
+  const ttsSel = $('#ttsModel');
+  if (ttsSel) {
+    const cur = String(s.ttsModel || '');
+    // 别家音色名不在选项里：补一条，别让用户保存一次就把自己的设置冲掉
+    if (cur && !Array.from(ttsSel.options).some(o => o.value === cur)) {
+      const o = document.createElement('option');
+      o.value = cur; o.textContent = cur;
+      ttsSel.appendChild(o);
+    }
+    ttsSel.value = cur;
+  }
+  const ttsUrlEl = $('#ttsApiUrl');
+  if (ttsUrlEl) ttsUrlEl.value = s.ttsApiUrl || '';
+  // Key 不从内核下发（只回「有没有存」）：留空就是「不改」，填了才覆盖
+  const ttsKeyEl = $('#ttsApiKey');
+  if (ttsKeyEl && s.hasTtsKey) ttsKeyEl.placeholder = '已保存（留空＝不修改）';
+  const asrUrlEl = $('#asrApiUrl');
+  if (asrUrlEl) asrUrlEl.value = s.asrApiUrl || '';
+  const asrKeyEl = $('#asrApiKey');
+  if (asrKeyEl && s.hasAsrKey) asrKeyEl.placeholder = '已保存（留空＝不修改）';
+  pane.appendChild(ck('流式朗读（回答边出来边念）', 'voiceAuto', s.voiceAuto !== false));
+  pane.appendChild(ck('静音（不合成语音，和顶栏喇叭同步）', 'voiceMuted', !!s.voiceMuted));
 
   sect('OTA 自动更新');
   pane.appendChild(field('更新源（owner/repo 或 update.json 的 URL）', 'updateUrl', s.updateUrl));
@@ -3122,23 +3897,365 @@ function openSettings(fresh, tabIdx) {
     panes[0].appendChild(fold);
   }
 
+  // 本机 AI / 配置导入 / 归档：追加到「其他」页（panes[2]）末尾，不新增页签避免打乱写入指针
+  buildLocalAiPane(panes[2]);
+
   // 所有内容都塞完了，最后再切到请求的页签。
   // 千万别提前调：switchTab 会改写入指针 pane，早调会把后面的段落写进别的页。
   const wantTab = (typeof tabIdx === 'number') ? tabIdx : settingsTab;
   if (wantTab) switchTab(wantTab);
 }
 
+/* ================= 本机 AI / 配置导入 / 归档 ================= */
+
+/* 设置页里那三块会自己变的列表：数据到了就原地重画。
+   绝对不能在这里再调 openSettings —— 重开弹窗会重新请求列表，请求回来的事件又触发重开，
+   就成了「点开设置页，整页一直闪」。 */
+function refreshSettingsSub() {
+  if (modalName !== 'settings') return;
+  const a = document.getElementById('laListBox'); if (a) paintLocalAgents(a);
+  const b = document.getElementById('archiveBox'); if (b) paintArchives(b);
+  const c = document.getElementById('agentScanBox'); if (c) paintAgentScan(c);
+  const d = document.getElementById('doubaoBox'); if (d) paintDoubao(d);
+  const g = document.getElementById('doubaoGwBox'); if (g) paintDoubaoGateway(g);
+}
+
+/* 豆包网关：把本机豆包 CLI 包装成 OpenAI 兼容的本地端点，让 DeepSleep 借豆包登录态对话。
+   状态从 doubaoGateway 事件取，按钮全部走内核命令，原地重绘不重开弹窗。 */
+function paintDoubaoGateway(box) {
+  if (!box) return;
+  box.innerHTML = '';
+  const gw = S.doubaoGw || (S.settings && S.settings.doubaoGateway) || {};
+  const installed = !!gw.installed, loggedIn = !!gw.loggedIn, running = !!gw.running;
+  const dot = running ? '● 运行中' : (installed ? '○ 未启动' : '○ 未安装');
+  const row = document.createElement('div');
+  row.className = 'extrow' + (running ? ' on' : '');
+  const status = !installed ? '未安装豆包 CLI'
+    : (loggedIn ? (running ? '已登录 · 网关运行中' : '已登录 · 网关未启动')
+                : '已安装但未登录（需扫码一次）');
+  row.innerHTML = '<div class="extinfo"><b>豆包网关</b><span>' + dot + ' · ' + esc(status) +
+    '</span><em>' + esc(gw.url || 'http://127.0.0.1:8788/v1') + '</em></div>';
+
+  if (!installed) {
+    const install = document.createElement('button');
+    install.className = 'btn sm';
+    install.textContent = '复制安装命令';
+    install.onclick = () => {
+      const cmd = 'npm install -g @bytedance/doubao-cli --foreground-scripts';
+      try { navigator.clipboard.writeText(cmd); toast('安装命令已复制，贴到终端执行即可。'); }
+      catch { toast(cmd); }
+    };
+    row.appendChild(install);
+    box.appendChild(row);
+    box.appendChild(hintEl('先装豆包 CLI（官方 npm 包），装好后回到这里继续。DeepSleep 会把它包成本地网关，不需要方舟 API Key。'));
+    return;
+  }
+
+  if (!loggedIn) {
+    const login = document.createElement('button');
+    login.className = 'btn pri sm';
+    login.textContent = '扫码登录豆包';
+    login.onclick = () => { login.disabled = true; login.textContent = '等待登录…'; call('doubaoGatewayLogin'); };
+    row.appendChild(login);
+  } else if (running) {
+    const stop = document.createElement('button');
+    stop.className = 'btn sm';
+    stop.textContent = '停止网关';
+    stop.onclick = () => call('doubaoGatewayStop');
+    row.appendChild(stop);
+  } else {
+    const start = document.createElement('button');
+    start.className = 'btn pri sm';
+    start.id = 'btnDoubaoGwStart';
+    start.textContent = '启动网关';
+    start.onclick = () => {
+      start.disabled = true; start.textContent = '启动中…';
+      call('doubaoGatewayStart', { port: 8788, model: gw.model || '', timeoutSec: 180 });
+    };
+    row.appendChild(start);
+  }
+  const models = document.createElement('button');
+  models.className = 'btn sm';
+  models.id = 'btnDoubaoGwModels';
+  models.textContent = '刷新模型';
+  models.onclick = () => { models.disabled = true; models.textContent = '拉取中…'; call('doubaoGatewayModels'); };
+  row.appendChild(models);
+  box.appendChild(row);
+
+  const tip = document.createElement('div');
+  tip.className = 'hint';
+  tip.style.marginTop = '6px';
+  if (running) {
+    tip.innerHTML = '网关已就绪。到「外部 API / 绑定平台」把 API 地址填成 <code>' +
+      esc(gw.url || 'http://127.0.0.1:8788/v1') +
+      '</code>、协议选 openai、Key 随便填一个（如 <code>local</code>），模型选下面列表里的 ID，即可让 DeepSleep 直接走豆包。' +
+      (gw.modelCount ? ' 已拉到 ' + gw.modelCount + ' 个模型。' : '');
+    const use = document.createElement('button');
+    use.className = 'btn pri sm';
+    use.textContent = '一键设为当前 API';
+    use.onclick = () => {
+      call('doubaoGatewayUse', { model: gw.model || (gw.models && gw.models[0]) || '' });
+      toast('已把当前 API 指向豆包网关。');
+    };
+    tip.appendChild(document.createElement('br'));
+    tip.appendChild(use);
+  } else {
+    tip.textContent = installed
+      ? (loggedIn ? '点「启动网关」后，DeepSleep 就能借豆包登录态对话——不用填方舟 API Key。'
+                  : '点「扫码登录豆包」，用豆包 App 扫一次码。登录态由豆包 CLI 自己管理，DeepSleep 不读取也不保存。')
+      : '';
+  }
+  box.appendChild(tip);
+
+  if (gw.models && gw.models.length) {
+    const ml = document.createElement('div');
+    ml.className = 'hint';
+    ml.style.marginTop = '4px';
+    ml.textContent = '可用模型：' + gw.models.slice(0, 12).join('、') + (gw.models.length > 12 ? ' …' : '');
+    box.appendChild(ml);
+  }
+}
+
+/* 关联豆包客户端（拉模型 ID）：只做本地发现 + 读缓存拿模型 ID，不读登录凭据。 */
+function paintDoubao(box) {
+  if (!box) return;
+  box.innerHTML = '';   // 原地重绘先清空，否则多次事件会叠出好几张一样的卡
+  const db = (S.settings && S.settings.doubao) || S.doubao || {};
+  const got = S.doubaoModels;
+  const installed = !!db.installed;
+  const row = document.createElement('div');
+  row.className = 'extrow' + (installed ? ' on' : '');
+  let status = installed
+    ? ('本机已安装 · 版本 ' + esc(db.version || '未知') + (db.running ? ' · 正在运行' : ' · 未启动'))
+    : '本机未检测到豆包客户端';
+  row.innerHTML = '<div class="extinfo"><b>豆包客户端</b><span>' + status +
+    '</span><em>' + esc(db.path || db.site || 'https://www.doubao.com/') + '</em></div>';
+
+  const fetch = document.createElement('button');
+  fetch.className = 'btn pri sm';
+  fetch.id = 'btnDoubaoModels';
+  fetch.textContent = '从豆包拉取模型 ID';
+  fetch.onclick = () => {
+    fetch.textContent = '正在读取…';
+    fetch.disabled = true;
+    call('doubaoModels');
+  };
+  row.appendChild(fetch);
+  const open = document.createElement('button');
+  open.className = 'btn sm';
+  open.textContent = installed ? '打开豆包' : '访问官网';
+  open.onclick = () => call('doubaoOpen');
+  row.appendChild(open);
+  box.appendChild(row);
+
+  const info = document.createElement('div');
+  info.className = 'hint';
+  info.style.marginTop = '6px';
+  if (got && got.ok) {
+    const kinds = {};
+    (got.models || []).forEach(m => { kinds[m.kind || 'chat'] = (kinds[m.kind || 'chat'] || 0) + 1; });
+    const parts = Object.keys(kinds).map(k => (k === 'chat' ? '对话' : k === 'image' ? '绘图' : k === 'video' ? '视频' : '语音') + ' ' + kinds[k]);
+    info.textContent = '已拉到 ' + got.count + ' 个模型（' + parts.join('、') + '）· 来源：' +
+      (got.source || '豆包') + '。模型 ID 已进入下拉。';
+  } else if (got && got.ok === false) {
+    info.textContent = '没拉到模型：' + (got.error || '豆包缓存里没有模型记录') + '。';
+    info.style.color = '#c0392b';
+  } else {
+    info.textContent = installed
+      ? '点「从豆包拉取模型 ID」读取它在用的模型清单；不改动豆包本体。'
+      : '没装豆包也能拉：会给出火山方舟的常用模型清单。';
+  }
+  box.appendChild(info);
+}
+
+function buildLocalAiPane(pane) {
+  const sec = t => { const d = document.createElement('div'); d.className = 'sect'; d.textContent = t; pane.appendChild(d); };
+  const hint = t => pane.appendChild(hintEl(t));
+  const rp = () => { call('localAiList'); call('archiveList'); };
+
+  // ---- ⓪ 关联 WorkBuddy ----
+  // 只做本地跳转：检测到 WorkBuddy 客户端就唤起，没装就打开官网。
+  // 不读它的账号/会话/凭据，也不改 ~/.workbuddy 里的任何东西。
+  sec('关联 WorkBuddy');
+  hint('WorkBuddy 是本机安装的 AI 工作台。连上之后可以直接从这儿唤起它；DeepSleep 不读取它的账号、会话或凭据。');
+  const wb = (S.settings && S.settings.workbuddy) || {};
+  const wbRow = document.createElement('div');
+  wbRow.className = 'extrow' + (wb.installed ? ' on' : '');
+  wbRow.innerHTML = '<div class="extinfo"><b>WorkBuddy</b><span>' +
+    (wb.installed ? ('本机已安装 · 版本 ' + esc(wb.version || '未知')) : '本机未检测到客户端') +
+    '</span><em>' + esc(wb.path || wb.site || 'https://www.workbuddy.cn/') + '</em></div>';
+  const wbOpen = document.createElement('button');
+  wbOpen.className = 'btn pri sm';
+  wbOpen.textContent = wb.installed ? '打开本机 WorkBuddy' : '打开官网';
+  wbOpen.onclick = () => call('workbuddyOpen');
+  wbRow.appendChild(wbOpen);
+  const wbSite = document.createElement('button');
+  wbSite.className = 'btn sm';
+  wbSite.textContent = '访问官网';
+  wbSite.onclick = () => call('openUrl', { url: wb.site || 'https://www.workbuddy.cn/' });
+  wbRow.appendChild(wbSite);
+  pane.appendChild(wbRow);
+
+  // ---- ⓪b 关联豆包本体 + 拉模型 ----
+  // 用户说的「豆包 CLI」就是本机豆包客户端本体。它没有标准 CLI / REST 接口，
+  // 但本体缓存里写着当前账号能用的模型；这里检测安装状态、一键把模型清单拉进下拉。
+  // 只读豆包的缓存文件，不碰登录凭据、不改它的任何东西。
+  sec('豆包网关（借豆包登录态对话）');
+  hint('把本机豆包 CLI 包装成一个本地 OpenAI 接口，DeepSleep 直接借豆包登录态对话，不用填方舟 API Key。扫码登录一次即可，登录态由豆包 CLI 自己管理。');
+  const gwBox = document.createElement('div');
+  gwBox.id = 'doubaoGwBox';
+  pane.appendChild(gwBox);
+  paintDoubaoGateway(gwBox);
+  // 打开设置时查一次 CLI 登录状态（异步回填）
+  call('doubaoGatewayStatus');
+
+  sec('关联豆包客户端（拉模型 ID）');
+  hint('另一种用法：从豆包客户端缓存里读出你在用的模型 ID，灌进下拉。这些 ID 属于火山方舟体系，真正调用仍需在「混合 Agent → 绑定平台」填方舟 API Key。走上面的网关则不需要。');
+  const dbBox = document.createElement('div');
+  dbBox.id = 'doubaoBox';
+  pane.appendChild(dbBox);
+  paintDoubao(dbBox);
+
+  // ---- ① 导入本机 Agent 软件的 API 配置 ----
+  sec('导入本机 Agent 软件的 API 配置');
+  hint('扫描你电脑上已装的 Claude Code / Codex / Gemini CLI 等，把它们的 API 地址、密钥、模型一键导进来用。密钥只在导入那一刻读取，不显示明文、不上传。');
+  const scanBox = document.createElement('div');
+  scanBox.id = 'agentScanBox';
+  pane.appendChild(scanBox);
+  const scanBtn = document.createElement('button');
+  scanBtn.className = 'btn sm'; scanBtn.textContent = '重新扫描本机软件';
+  scanBtn.onclick = () => { call('agentConfigScan'); toast('正在扫描…'); };
+  pane.appendChild(scanBtn);
+  paintAgentScan(scanBox);
+
+  // ---- ② 本机 AI 程序（背后代理）----
+  sec('本机 AI 程序（让 AI 在背后调用你装的程序）');
+  hint('把豆包 CLI / Claude Code / 自己写的脚本加进来，AI 就能用「本机 AI」工具让它在背后答一次话。用 {prompt} 标出塞问题的位置；不写 {prompt} 就从标准输入喂。');
+  const laList = document.createElement('div');
+  laList.id = 'laListBox';
+  pane.appendChild(laList);
+  paintLocalAgents(laList);
+
+  const addWrap = document.createElement('div');
+  addWrap.className = 'field';
+  addWrap.innerHTML = '<label>名称</label><input id="laName" type="text" placeholder="豆包 CLI">' +
+    '<label>可执行程序（路径或命令名）</label><input id="laCmd" type="text" placeholder="doubao 或 C:\\path\\to\\ai.exe">' +
+    '<label>参数（{prompt} = 问题位置；留空从 stdin 读）</label><input id="laArgs" type="text" value="{prompt}">' +
+    '<label>工作目录（可选）</label><input id="laWorkDir" type="text">' +
+    '<div id="laTestResult" class="hint"></div>';
+  pane.appendChild(addWrap);
+  const addBtns = document.createElement('div');
+  addBtns.className = 'row';
+  const btnAdd = document.createElement('button');
+  btnAdd.className = 'btn pri sm'; btnAdd.textContent = '添加';
+  btnAdd.onclick = () => {
+    const name = $('#laName').value.trim(), cmd = $('#laCmd').value.trim();
+    if (!name || !cmd) { toast('名称和可执行程序都要填'); return; }
+    call('localAiAdd', { name, command: cmd, args: $('#laArgs').value || '{prompt}', workDir: $('#laWorkDir').value.trim() });
+    $('#laName').value = ''; $('#laCmd').value = '';
+  };
+  addBtns.appendChild(btnAdd);
+  const btnTestNew = document.createElement('button');
+  btnTestNew.className = 'btn sm'; btnTestNew.textContent = '测试上面这个';
+  btnTestNew.onclick = () => {
+    const cmd = $('#laCmd').value.trim();
+    if (!cmd) { toast('先填可执行程序'); return; }
+    call('localAiAdd', { name: $('#laName').value.trim() || '临时测试', command: cmd, args: $('#laArgs').value || '{prompt}', workDir: $('#laWorkDir').value.trim() });
+    toast('已添加，请在列表里点「测试」');
+  };
+  addBtns.appendChild(btnTestNew);
+  pane.appendChild(addBtns);
+
+  hint('预设：' + (S.aiPresets || []).map(p => p.name + '（' + p.command + ' ' + p.args + '）').join('；'));
+  call('localAiList');
+  call('archiveList');
+
+  // ---- ③ 归档会话 ----
+  sec('归档的对话（整个会话，可在设置里恢复或删除）');
+  const archBox = document.createElement('div');
+  archBox.id = 'archiveBox';
+  pane.appendChild(archBox);
+  paintArchives(archBox);
+}
+
+function paintAgentScan(box) {
+  if (!box) return;
+  const list = S.agentConfigs || [];
+  if (!list.length) { box.innerHTML = '<div class="hint">没扫到本机 Agent 配置（可能没装，或配置在别处）。</div>'; return; }
+  box.innerHTML = '';
+  list.forEach(c => {
+    const row = document.createElement('div');
+    row.className = 'extrow on';
+    row.innerHTML = '<div class="extinfo"><b>' + esc(c.name) + '</b><span>' + esc(c.format) + ' · ' + esc(c.model) + ' · Key ' + esc(c.keyTail) + '</span><em>' + esc(c.baseUrl) + (c.hint ? ' · ' + esc(c.hint) : '') + '</em></div>';
+    const btn = document.createElement('button');
+    btn.className = 'btn pri sm'; btn.textContent = '导入为主模型';
+    btn.onclick = () => { if (confirm('把「' + c.name + '」的 API 配置导入并切换为主模型？当前主模型会被替换（旧配置仍在档案里）。')) call('agentConfigImport', { aid: c.id }); };
+    row.appendChild(btn);
+    box.appendChild(row);
+  });
+}
+
+function paintLocalAgents(box) {
+  if (!box) return;
+  const list = S.localAgents || [];
+  if (!list.length) { box.innerHTML = '<div class="hint">还没添加本机 AI 程序。</div>'; return; }
+  box.innerHTML = '';
+  list.forEach(c => {
+    const row = document.createElement('div');
+    row.className = 'extrow' + (c.enabled ? ' on' : '');
+    row.innerHTML = '<div class="extinfo"><b>' + esc(c.name) + '</b><span>' + (c.enabled ? '已启用' : '已停用') + ' · ' + esc(c.command) + ' ' + esc(c.args || '') + '</span><em>' + esc(c.workDir || '') + '</em></div>';
+    const test = document.createElement('button');
+    test.className = 'btn sm'; test.textContent = '测试';
+    test.onclick = () => { call('localAiTest', { aid: c.id }); };
+    const tog = document.createElement('button');
+    tog.className = 'btn sm'; tog.textContent = c.enabled ? '停用' : '启用';
+    tog.onclick = () => call('localAiToggle', { aid: c.id, enabled: !c.enabled });
+    const del = document.createElement('button');
+    del.className = 'btn danger sm'; del.textContent = '移除';
+    del.onclick = () => { if (confirm('移除本机 AI「' + c.name + '」？')) call('localAiRemove', { aid: c.id }); };
+    row.appendChild(test); row.appendChild(tog); row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
+function paintArchives(box) {
+  if (!box) return;
+  const list = S.archives || [];
+  if (!list.length) { box.innerHTML = '<div class="hint">没有归档的对话。在左侧会话列表右键点「归档对话」即可收进来。</div>'; return; }
+  box.innerHTML = '';
+  list.forEach(c => {
+    const row = document.createElement('div');
+    row.className = 'extrow';
+    row.innerHTML = '<div class="extinfo"><b>' + esc(c.title) + '</b><span>' + esc(c.created || '') + ' · ' + (c.count || 0) + ' 条消息</span></div>';
+    const restore = document.createElement('button');
+    restore.className = 'btn pri sm'; restore.textContent = '恢复到列表';
+    restore.onclick = () => call('archiveConv', { sid: c.sid, archived: false });
+    const del = document.createElement('button');
+    del.className = 'btn danger sm'; del.textContent = '删除';
+    del.onclick = () => { if (confirm('彻底删除归档对话「' + c.title + '」？不可恢复。')) call('deleteConv', { sid: c.sid }); };
+    row.appendChild(restore); row.appendChild(del);
+    box.appendChild(row);
+  });
+}
+
 /* ---------------- 混合 Agent ---------------- */
-// 一套档案配齐六个模型：对话 / 图片识别 / 图片生成 / 视频生成 / 音频识别 / 视频识别。
+// 一套档案配齐七个槽位：对话 / 图片识别 / 图片生成 / 视频生成 / 音频识别 / 语音生成 / 视频识别。
 // 关键不是「六个模型」，而是它们共用同一条会话历史 —— 换的是绑定，不是引擎。
 const HYBRID_SLOTS = [
-  { k: 'chatModel', n: '对话（主模型）', hint: '收消息、调工具，也默认负责看图' },
+  { k: 'chatModel', n: '对话（主模型 = Router）', hint: '收消息、判定、派活、调工具，也默认负责看图' },
+  // Worker 跟着档案走：换了混合 Agent，子任务用的模型也一起换；留空 = 跟随主模型
+  { k: 'workerModel', n: 'Worker（子任务干活）', hint: '留空＝跟随主模型' },
   { k: 'visionModel', n: '图片识别', hint: '留空＝用主模型看' },
   { k: 'imageModel', n: '图片生成', hint: '留空＝这个 Agent 不会画图' },
   { k: 'videoModel', n: '视频生成', hint: '留空＝不会生视频（官方默认就没有）' },
   { k: 'audioModel', n: '音频识别', hint: '留空＝不听语音' },
+  // 语音生成：填音色 id（DeepSeek：stella 女声 / tide 男声）。留空＝这个 Agent 不出声
+  { k: 'ttsModel', n: '语音生成（TTS）', hint: '留空＝不会合成语音；DeepSeek 登录后自动填 stella' },
   { k: 'videoUnderstandModel', n: '视频识别', hint: '留空＝抽帧后用看图模型兜底' },
 ];
+
+/** 七个「多模态槽位」：卡片上按这七项算 N/7，Worker 单独算；Router 就是主模型。 */
+const HYBRID_MEDIA_SLOTS = ['chatModel', 'visionModel', 'imageModel', 'videoModel', 'audioModel', 'ttsModel', 'videoUnderstandModel'];
 
 let hybridEdit = null;   // null＝没在编辑；{}＝新建；否则＝被编辑的那条
 
@@ -3164,8 +4281,8 @@ function buildHybridPane(pane, s) {
     return b;
   };
 
-  // ---- ① 账号：登录只是「额度归属」，不登录也能用 ----
-  addSect('① 官方账号（不登录也能用：5 个会话、每个会话最多 10 条）');
+  // ---- ① 账号：这是 DeepSleep 自己的网关，不是 DeepSeek 官方 ----
+  addSect('① 官方账号（DeepSleep 网关 · 邮箱登录 · 可选，不登录也能用自己的 Key）');
   const acct = document.createElement('div');
   acct.className = 'hcard';
   const row1 = document.createElement('div');
@@ -3312,8 +4429,53 @@ function buildHybridPane(pane, s) {
   }
   pane.appendChild(acct);
 
-  // ---- ② 混合 Agent 列表 ----
-  addSect('② 混合 Agent（六个槽位共用同一条会话历史）');
+  // ---- ② DeepSeek 官方账号：登录一次，用账号额度，不填 API Key ----
+  // 和上面那个「官方账号」不是同一个东西：
+  //   ① 是 DeepSleep 自己的网关（邮箱登录，额度按 DeepSleep 账号算）；
+  //   ② 是用户自己的 DeepSeek 账号（platform.deepseek.com），登录后直接吃官网余额 / 赠送额度。
+  addSect('② DeepSeek 官方账号（浏览器登录 · 免 API Key · 用账号额度）');
+  const dst = S.dsAccount || s.dsAccount || {};
+  const dsCard = document.createElement('div');
+  dsCard.className = 'hcard';
+
+  const dsHead = document.createElement('div');
+  dsHead.className = 'hbtns';
+  if (dst.signedIn) {
+    const money = dst.balance ? ('余额 ' + dst.balance) : '余额未取到';
+    const bonus = dst.bonus ? ('　·　赠送 ' + dst.bonus) : '';
+    dsHead.innerHTML = '<b>' + esc(dst.name || 'DeepSeek 账号') + '</b>' +
+      '<span class="hint">' + esc(money + bonus) + '</span>';
+  } else {
+    dsHead.innerHTML = '<b>未登录</b><span class="hint">登录一次，推理直接用账号额度，不用去控制台建 Key</span>';
+  }
+  dsCard.appendChild(dsHead);
+
+  const dsBtns = document.createElement('div');
+  dsBtns.className = 'hbtns';
+  if (dst.signedIn) {
+    dsBtns.appendChild(mkBtn('刷新余额', () => call('dsAccount')));
+    dsBtns.appendChild(mkBtn('用作主模型', () => call('dsUseMain'), true));
+    dsBtns.appendChild(mkBtn('退出账号', () => call('dsLogout')));
+  } else {
+    dsBtns.appendChild(mkBtn('登录 DeepSeek 账号', () => call('dsLogin'), true));
+  }
+  dsCard.appendChild(dsBtns);
+
+  const dsNote = document.createElement('div');
+  dsNote.className = 'hquota';
+  dsNote.textContent = dst.error
+    ? ('！' + dst.error)
+    : dst.signedIn
+      ? ('推理走 ' + (dst.inference || 'https://api.deepseek.com/anthropic') + '（x-dsh-auth-token 鉴权）' +
+         (dst.checkedAt ? '　·　余额读取于 ' + dst.checkedAt : ''))
+      : '登录后主模型会自动切到「DeepSeek 账号」（anthropic 协议）；想换回来点「用作主模型」即可，不影响这里的余额显示。';
+  dsCard.appendChild(dsNote);
+  pane.appendChild(dsCard);
+  // 刚打开设置时 S.dsAccount 可能还没到：拉一次，到了由 dsAccount 事件重画
+  if (!S.dsAccount) call('dsAccount');
+
+  // ---- ③ 混合 Agent 列表 ----
+  addSect('③ 混合 Agent（七个槽位共用同一条会话历史）');
   const slotHtml = (n, v) => '<span class="hslot"><i>' + n + '</i>' + esc(v || '—') + '</span>';
 
   agents.forEach(a => {
@@ -3324,13 +4486,15 @@ function buildHybridPane(pane, s) {
         (a.builtIn ? '<span class="tag">内置</span>' : '') +
         (a.id === activeId ? '<span class="tag on">使用中</span>' : '') +
         (a.advCount ? '<span class="tag">' + a.advCount + ' 个独立接口</span>' : '') +
-        '<span class="hint">' + (a.slots || 0) + '/6 槽位</span></div>' +
-      '<div class="hurl">' + esc(a.apiUrl || '（未填地址）') + '</div>' +
+        '<span class="hint">' + (a.slots || 0) + '/7 槽位</span></div>' +
+      '<div class="hurl">' + esc(a.apiUrl || (a.providerLabel ? '供应商：' + a.providerLabel : '（未填地址）')) + '</div>' +
       '<div class="hslots">' +
         (a.hidden
           ? '<span class="hslot"><i>六个槽位</i>内置 · 由官方调度</span>'
           : slotHtml('对话', a.chatModel) + slotHtml('看图', a.visionModel) + slotHtml('画图', a.imageModel) +
-            slotHtml('视频', a.videoModel) + slotHtml('音频', a.audioModel) + slotHtml('看视频', a.videoUnderstandModel)) +
+            slotHtml('视频', a.videoModel) + slotHtml('音频', a.audioModel) + slotHtml('看视频', a.videoUnderstandModel) +
+            // Worker 配了才显示：没配就是跟随主模型，不必占位置
+            (a.workerModel ? slotHtml('Worker', a.workerModel) : '')) +
       '</div>';
 
     const row = document.createElement('div');
@@ -3388,7 +4552,7 @@ function buildHybridPane(pane, s) {
   const slotBlock = sl => {
     const v = advOf(sl.k);
     const on = advOn(sl.k);
-    const fmtSel = sl.k === 'chatModel'
+    const fmtSel = ['chatModel', 'workerModel'].includes(sl.k)
       ? '<select id="hf_' + sl.k + '">' +
           '<option value="">协议：跟档案（' + esc(a.format || 'openai') + '）</option>' +
           FORMATS.map(f => '<option value="' + f + '"' + (v.format === f ? ' selected' : '') + '>' + f + '</option>').join('') +
@@ -3411,16 +4575,73 @@ function buildHybridPane(pane, s) {
 
   const box = document.createElement('div');
   box.className = 'hcard editing';
+  // 3.1.0 那套「供应商档案」直接搬进来选：选一家就不用再抄地址和 Key，
+  // 供应商那边换了 Key，这里下次请求自动跟上（内核现取档案，不存第二份）。
+  const profiles = ((S.settings || {}).apiProfiles || []).filter(p => p && p.url);
+  const urlHost = u => { try { return new URL(u).host; } catch { return u; } };
+  const provOpt = p => '<option value="' + esc(p.url) + '"' + (a.providerUrl === p.url ? ' selected' : '') + '>' +
+    esc(p.label || urlHost(p.url)) +
+    (p.model ? '　·　' + esc(p.model) : '') +
+    (p.keyTail ? '　Key ' + esc(p.keyTail) : '') + '</option>';
+  const provSel = '<select id="hProv">' +
+    '<option value=""' + (a.providerUrl ? '' : ' selected') + '>自定义（手填地址和 Key）</option>' +
+    profiles.map(provOpt).join('') + '</select>';
   box.innerHTML =
     '<div class="hline"><b>' + (a.id ? '编辑「' + esc(a.name) + '」' : '新建混合 Agent') + '</b></div>' +
     fld('hName', '名称', a.name, '例：某某云') +
+    '<div class="field"><label>绑定供应商（用已记住的供应商，免填地址和 Key）</label>' + provSel +
+      '<div class="hint" id="hProvHint"></div></div>' +
     fld('hUrl', '端点地址（OpenAI 兼容）', a.apiUrl, 'https://host/v1') +
     fld('hKey', 'API Key', '', a.hasKey ? '已保存（尾号 ' + a.keyTail + '），留空不改' : 'sk-…', 'password') +
-    '<div class="hint" style="margin:12px 0 2px">六个模型槽位 —— 想让某个模型单独走别家，就点它右边的「高级选项」。</div>' +
+    '<div class="field"><label>自定义请求体（JSON 对象，可选）</label>' +
+      '<textarea id="hExtra" rows="3" placeholder=\'{"top_k": 40}\' ' +
+        'style="font-family:ui-monospace,Consolas,monospace;font-size:12px">' + esc(a.extraBody || '') + '</textarea>' +
+      '<div class="hint">合并进这个档案的对话请求（同名覆盖）。留空 = 不改；填了就优先于设置里那份全局的。</div></div>' +
+    '<div class="hint" style="margin:12px 0 2px">模型槽位 —— 想让某个模型单独走别家，就点它右边的「高级选项」。' +
+      'Worker 也在这里配：填了就跟着这个档案走，换档案就一起换。Router 就是主模型（对话槽），不单列。</div>' +
     HYBRID_SLOTS.map(slotBlock).join('');
 
   // 展开 / 收起高级选项、清空某一项（清空要等「保存」才生效）
   const cleared = {};
+
+  // 选了供应商：端点与 Key 由那家档案提供，输入框禁掉，避免让人以为还要填
+  // 注意：这一步在 box 还没插进文档时就会跑，查元素必须用 box.querySelector，不能用 document
+  const provEl = box.querySelector('#hProv');
+  const syncProv = () => {
+    const url = provEl ? provEl.value : '';
+    const p = profiles.find(x => x.url === url) || null;
+    ['hUrl', 'hKey'].forEach(id => {
+      const el = box.querySelector('#' + id);
+      if (!el) return;
+      el.disabled = !!p;
+      const f = el.closest('.field');
+      if (f) f.classList.toggle('dim', !!p);
+    });
+    const hint = box.querySelector('#hProvHint');
+    if (!hint) return;
+    hint.textContent = p
+      ? '已绑定「' + (p.label || urlHost(p.url)) + '」：请求用这家的地址和 Key' +
+        (p.keyTail ? '（尾号 ' + p.keyTail + '）' : '') + '。要换 Key 去「模型」页改，这里自动跟着变。'
+      : (profiles.length
+          ? '从上面选一家就不用再填地址和 Key；选「自定义」才用下面这两栏。'
+          : '还没有供应商档案 —— 先在「模型」页把某家配好并保存一次，这里就会出现它。');
+  };
+  if (provEl) { provEl.onchange = syncProv; syncProv(); }
+
+  // 把当前填的内容存进 hybridEdit：换页/重开设置回来时还是这些
+  const keepDraft = () => {
+    const g = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
+    const o = {
+      id: a.id || '', name: g('hName'), apiUrl: g('hUrl'), extraBody: g('hExtra'),
+      providerUrl: g('hProv'), adv: {},
+    };
+    HYBRID_SLOTS.forEach(sl => {
+      o[sl.k] = g('h_' + sl.k);
+      o.adv[sl.k] = { url: g('ha_' + sl.k), format: g('hf_' + sl.k), key: g('hk_' + sl.k) };
+    });
+    hybridEdit = o;
+  };
+
   box.onclick = e => {
     const t = e.target.closest('[data-adv]');
     if (t) {
@@ -3445,6 +4666,7 @@ function buildHybridPane(pane, s) {
     const g = id => { const el = document.getElementById(id); return el ? el.value.trim() : ''; };
     const agent = {
       id: a.id || '', name: g('hName'), apiUrl: g('hUrl'), apiKey: g('hKey'), apiFormat: 'openai',
+      extraBody: g('hExtra'), providerUrl: g('hProv'),
     };
     HYBRID_SLOTS.forEach(sl => { agent[sl.k] = g('h_' + sl.k); });
     // 槽位高级选项：只提交填了东西的；显式点过「清空」的也提交，后端才知道要删
@@ -3457,7 +4679,7 @@ function buildHybridPane(pane, s) {
       if (o.url || o.key || o.format || o.clear) agent.adv[sl.k] = o;
     });
     if (!agent.name) return toast('给它起个名字。', 'warn');
-    if (!agent.apiUrl) return toast('端点地址不能空。', 'warn');
+    if (!agent.providerUrl && !agent.apiUrl) return toast('端点地址不能空 —— 或者选一个已绑定的供应商。', 'warn');
     if (!agent.chatModel) return toast('主模型不能空 —— 其他槽位可以留白。', 'warn');
     hybridEdit = null;
     call('hybridSave', { agent });
@@ -3474,7 +4696,7 @@ function saveSettings() {
     toast('还没选模型 —— 点「③ 联网获取模型列表」挑一个，或手动填模型名。', 'error');
     return false;
   }
-  // Router / Worker 的独立模型绑定（没选「单独指定」就只传 useMain）
+  // Worker 的独立模型绑定（没选「单独指定」就只传 useMain）；Router 用主模型，不单列
   const bindOf = kind => {
     const el = id => document.getElementById(kind + id);
     const o = { useMain: !(el('UseMain') && el('UseMain').value === '0') };
@@ -3487,13 +4709,14 @@ function saveSettings() {
   };
   call('settingsSave', {
     language: val('setLanguage'),
-    router: bindOf('router'), worker: bindOf('worker'),
+    worker: bindOf('worker'),
     blenderPath: val('blenderPath'),
     githubClientId: val('githubClientId'),
     routerAuto: !!(document.getElementById('routerAuto') && document.getElementById('routerAuto').checked),
     watchdogMinutes: parseInt((document.getElementById('setWatchdog') || {}).value, 10) || 0,
     apiUrl: val('apiUrl'), apiModel: val('apiModel'), apiKey: val('apiKey'),
     apiFormat: val('apiFormat'), useFreeKey: chk('useFreeKey'),
+    extraBody: val('extraBody'),
     ollamaModel: val('ollamaModel'), ollamaModelStrong: val('ollamaModelStrong'), ollamaUrl: val('ollamaUrl'),
     useOllama: chk('useOllama'),
     imageApiUrl: val('imageApiUrl'), imageApiKey: val('imageApiKey'), imageModel: val('imageModel'),
@@ -3503,6 +4726,11 @@ function saveSettings() {
     multimodalMain: chk('multimodalMain'),
     updateUrl: val('updateUrl'), autoCheckUpdate: chk('autoCheckUpdate'), updateSource: val('updateSource'),
     petEnabled: chk('petEnabled'),
+    // 语音：音色 / 接口 / 两个开关（登录 DeepSeek 后地址和 Key 由内核自动填好；
+    // 用别家兼容接口时把地址和 Key 填在这里，留空＝不改已存的那把）
+    ttsModel: val('ttsModel'), ttsApiUrl: val('ttsApiUrl'), ttsApiKey: val('ttsApiKey'),
+    asrApiUrl: val('asrApiUrl'), asrApiKey: val('asrApiKey'),
+    voiceAuto: chk('voiceAuto'), voiceMuted: chk('voiceMuted'),
     mode: val('setMode'), fast: chk('setFast'), search: chk('setSearch'),
     agentMd: val('setAgentMd'),
   }).then(() => toast('设置已保存。'));
@@ -3548,7 +4776,10 @@ function onUpdateClick() {
   const d = document.createElement('div');
   d.style.cssText = 'font-size:12.5px;line-height:1.6;white-space:pre-wrap;margin:6px 0 14px';
   d.textContent = '当前版本：v' + (u.currentDisplay || u.current) + '\n\n更新内容：\n' + (u.notes || '（无更新说明）') +
-    '\n\n升级会下载安装包，退出后静默覆盖安装并自动重启。用户数据（API Key、对话历史、记忆、自训练模型）不受影响。\n\n' + (u.route || '');
+    (IS_ANDROID
+      ? '\n\n升级会从服务器下载完整安装包（APK），下完弹出系统安装界面，点「更新」即可。用户数据（API Key、对话历史、记忆）不受影响。\n\n'
+      : '\n\n升级会下载安装包，退出后静默覆盖安装并自动重启。用户数据（API Key、对话历史、记忆、自训练模型）不受影响。\n\n') +
+    (u.route || '');
   body.appendChild(d);
 }
 function setModalFoot(buttons) {
@@ -3605,6 +4836,7 @@ function updateProgress(p, text, done) {
   }
 }
 function restarting() {
+  if (IS_ANDROID) { toast('已交给系统安装器，按提示完成更新。'); return; }   // 安卓不自己退，系统装完再打开
   toast('升级程序已启动，deepsleep 即将退出并自动重启…');
   // 升级脚本要等 deepsleep.exe 退出才会继续安装，所以这里必须真的退（光弹提示会卡死）
   setTimeout(() => host({ cmd: 'quitApp' }), 900);
@@ -3622,13 +4854,65 @@ function setInput(text) {
   autosize();
   t.focus();
 }
+/* 排队条：输入框上方一条一条列出「还没发出去的话」，每条可复制 / 删除。
+   AI 忙时按回车进来的消息、点罗盘发出的引导，都先在这儿排队；
+   轮到它时这条会从条上消失、作为你的消息出现在对话区里。 */
+function paintQueue() {
+  const b = $('#queueBar');
+  if (!b) return;
+  const q = S.queue || { items: [] };
+  const items = q.items || [];
+  if (!b.dataset.wired) {
+    b.dataset.wired = '1';
+    b.addEventListener('click', e => {
+      const btn = e.target.closest('.q-act');
+      if (!btn) return;
+      const sid = (S.conv || {}).sid || 0;
+      if (btn.dataset.act === 'clear') { call('clearQueue', { sid }); return; }
+      const row = btn.closest('.q-item');
+      if (!row) return;
+      if (btn.dataset.act === 'copy') {
+        try { navigator.clipboard.writeText(row.querySelector('.q-text').textContent); toast('已复制这条'); }
+        catch (err) { toast('复制失败，手动选中吧'); }
+        return;
+      }
+      // 删除：先本地抹掉再报内核，别等事件回来才消失（手感）
+      // 条目号走 qid：信封里的 id 是请求序号，用 id 传会被顶掉（call() 最后才写 id/cmd）。
+      const id = +row.dataset.id, kind = row.dataset.kind;
+      row.remove();
+      if (!b.querySelector('.q-item')) b.classList.add('hidden');
+      call('queueRemove', { sid, kind, qid: id });
+    });
+  }
+  b.classList.toggle('hidden', items.length === 0);
+  b.innerHTML = items.map(it => {
+    const guide = it.kind === 'guide';
+    const one = String(it.text || '').replace(/\s+/g, ' ').trim();
+    return '<div class="q-item" data-id="' + it.id + '" data-kind="' + (guide ? 'guide' : 'queue') + '">' +
+      '<span class="q-ico" data-tt="' + (guide ? '引导：不打断当前任务，下一轮开头并入' : '排队：当前这轮结束后自动发出') + '">' +
+      '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<path d="M4 13.4h3.7l1.3 2h6l1.3-2H20"/>' +
+      '<path d="M4 13.4 6.3 6.4a1.6 1.6 0 0 1 1.5-1.1h8.4a1.6 1.6 0 0 1 1.5 1.1l2.3 7v3.6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/>' +
+      '</svg></span>' +
+      '<span class="q-text" title="' + esc(it.text || '') + '">' + esc(one) + '</span>' +
+      '<button class="q-act" data-act="copy" data-tt="复制这条">复制</button>' +
+      '<button class="q-act del" data-act="del" data-tt="从队列里删掉">删除</button>' +
+      '</div>';
+  }).join('') + (items.length > 1 ? '<button class="q-clear q-act" data-act="clear">全部清空</button>' : '');
+}
+
 function doSend() {
   const t = $('#input');
   const text = t.value.trim();
   const st = S.state;
   if (st === 'idle' && !text) return;
   const target = petMode ? 'pet' : 'main';
-  if (st === 'running') { call('send', { kind: kind(), text, target }); return; }
+  if (st === 'running') {
+    // 工作中发消息 = 进排队队列（内核 SendAsync 处理）；清空输入框
+    if (text) { t.value = ''; autosize(); }
+    call('send', { kind: kind(), text, target });
+    return;
+  }
   t.value = ''; autosize();
   call('send', { kind: kind(), text, target });
 }
@@ -3669,8 +4953,76 @@ function wire() {
     if (togglePop('modelPanel')) { paintModelPanel(); maybeRefreshModels(); }
   });
   bind('btnLink', 'onclick', () => openSuperLink());
+  bind('btnTraces', 'onclick', () => openTraces());
   wireRd();
-  bind('btnNew', 'onclick', () => call('newConv', { kind: kind() }));
+  // 空会话输入框上方的模式选择：点一下把当前会话切成普通对话 / 多模态设计（内核 setConvMode 回推 conv 事件）
+  const cmTop = $('#convModeTop');
+  if (cmTop) cmTop.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-cmode]');
+    if (!b || !S.conv) return;
+    const mode = b.dataset.cmode;
+    if ((S.conv.mode || 'normal') === mode) return;
+    call('setConvMode', { sid: S.conv.sid, mode });
+  });
+  bind('btnNew', 'onclick', ev => {
+    ev.stopPropagation();
+    const m = $('#newMenu');
+    if (m) m.classList.toggle('hidden');
+  });
+  const nm = $('#newMenu');
+  if (nm) nm.addEventListener('click', ev => {
+    const b = ev.target.closest('button[data-mode]');
+    if (!b) return;
+    nm.classList.add('hidden');
+    call('newConv', { kind: kind(), mode: b.dataset.mode });
+  });
+  document.addEventListener('click', ev => {
+    if (!ev.target.closest('#newMenu') && !ev.target.closest('#btnNew'))
+      $('#newMenu')?.classList.add('hidden');
+  });
+  bind('btnDesign', 'onclick', () => {
+    const p = $('#designPanel');
+    if (!p) return;
+    if (p.classList.contains('hidden')) openDesignPanel();
+    else p.classList.add('hidden');
+  });
+
+  // 多模态输入：粘贴或拖入图片 → 交给内核落盘并挂进当前对话（设计模式里当参考图用）
+  const upImage = file => {
+    if (!file || !String(file.type || '').startsWith('image/')) return;
+    const r = new FileReader();
+    r.onload = () => call('uploadImage', { name: file.name || 'paste.png', data: r.result, kind: kind() });
+    r.readAsDataURL(file);
+  };
+  const ta0 = $('#input');
+  if (ta0) ta0.addEventListener('paste', e => {
+    const items = (e.clipboardData && e.clipboardData.items) || [];
+    for (const it of items) {
+      if (it.kind === 'file' && String(it.type).startsWith('image/')) {
+        upImage(it.getAsFile());
+        e.preventDefault();
+      }
+    }
+  });
+  const chat = $('#chat');
+  if (chat) {
+    chat.addEventListener('dragover', e => {
+      if (e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) {
+        e.preventDefault();
+        chat.classList.add('dropping');
+      }
+    });
+    chat.addEventListener('dragleave', e => {
+      if (!chat.contains(e.relatedTarget)) chat.classList.remove('dropping');
+    });
+    chat.addEventListener('drop', e => {
+      chat.classList.remove('dropping');
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      e.preventDefault();
+      for (const f of files) upImage(f);
+    });
+  }
   bind('btnMemory', 'onclick', () => openMemory());
   bind('btnSkills', 'onclick', () => openSkills());
   bind('btnAttach', 'onclick', () => call('pickFile', { kind: kind() }));
@@ -3727,7 +5079,14 @@ function wire() {
   if (mdEl) {
     mdEl.addEventListener('click', e => {
       const row = e.target.closest('.mrow');
-      if (!row || !row.dataset.id) return;
+      if (!row) return;
+      // 混合 Agent 行：整档案切换（内核会回推 settings / hybrid，重绘由那边驱动）
+      if (row.dataset.agent) {
+        call('hybridSelect', { agentId: row.dataset.agent });
+        closePops(null);
+        return;
+      }
+      if (!row.dataset.id) return;
       call('apiSetModel', { model: row.dataset.id });
       if (S.settings) S.settings.apiModel = row.dataset.id;
       renderModelLabel();
@@ -3795,7 +5154,7 @@ function wire() {
     if (e.key === 'Escape') { e.preventDefault(); call('stop', { kind: kind() }); return; }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (S.state === 'running') return;   // 运行中回车不打断
+      // 运行中回车 = 排队（内核 SendAsync 会入队，本轮结束后依次发），不再直接丢弃
       doSend();
     }
   });
@@ -3812,7 +5171,1287 @@ function wire() {
   });
 }
 
+/* ================= 视频工作流（节点画布） =================
+   设计模式下的另一套创作方式：摆节点 → 连线 → 运行 → 导出成片。
+   节点坐标是世界坐标，缩放/平移只改 #wfWorld 的 transform；
+   连线位置按固定几何算（卡片宽、端口高度、端口间距），不依赖 DOM，
+   所以缩放、重建、拖动过程中线都跟得住。
+
+   UI 参考剪辑台：节点是「缩略图卡片」，标题在卡片上方；
+   选中节点时头顶浮出一条操作带，底部是常驻的创作面板。 */
+
+const WF_ICONS = {
+  text: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h9M5 18h12"/></svg>',
+  image: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="M4 17l5-4 4 3 3-2 4 3"/></svg>',
+  video: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="12" height="12" rx="2"/><path d="M15 10l6-3v10l-6-3z"/></svg>',
+  clip: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+  code: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></svg>',
+  output: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v10m0 0l-4-4m4 4l4-4M4 18h16"/></svg>',
+};
+
+const WF_TYPES = {
+  text:   { n: '脚本', color: '#007AFF', ins: [], outs: ['text'], ph: '写一句脚本 / 提示词：画面里有什么、镜头怎么走…' },
+  image:  { n: '图片', color: '#34C759', ins: [], outs: ['image'], ph: '图片节点接本地图片或本对话的设计稿' },
+  video:  { n: '视频', color: '#FF9500', ins: ['text', 'first'], outs: ['video'], ph: '这段镜头怎么拍：主体、运动、光线、风格…' },
+  clip:   { n: '素材', color: '#0A84FF', ins: [], outs: ['video'], ph: '选本地视频 / 图片，按连线顺序剪进成片' },
+  code:   { n: '代码', color: '#5856D6', ins: ['text'], outs: ['video'], ph: '写一段 Python 画帧（dsanim），本地渲染成片段，不花额度' },
+  output: { n: '成片', color: '#AF52DE', ins: ['video'], outs: [], ph: '把镜头和素材接进成片节点，点右上角「导出成片」时按顺序合成' },
+};
+const WF_IN_LABEL = { text: '提示词', first: '首帧', video: '视频' };
+
+/* 代码动画的示例脚本：import 内置 dsanim 就能画，跑起来不花额度 */
+const WF_CODE_TPL = [
+  'import dsanim',
+  '',
+  'def draw(cv, t, i):',
+  '    cv.gradient(0, 0, 0, cv.h, (12, 16, 28), (48, 24, 72))',
+  '    r = 40 + 30 * dsanim.ease(t / 2)',
+  '    cv.circle(cv.w / 2, cv.h / 2, r, (120, 210, 255), fill=False, width=4)',
+  '    cv.text_center(cv.w / 2, 56, dsanim.Env().text or "DEEPSLEEP", (255, 255, 255), scale=3)',
+  '',
+  'dsanim.run(draw)',
+].join('\n');const WF_NW = 220;        // 卡片宽（与 .wf-node 一致）
+const WF_PORT_TOP = 70;   // 第一个端口离节点顶部（标题 22 + 卡片内 48）
+const WF_PORT_GAP = 26;
+
+const WF = {
+  open: false, sid: null, doc: null, list: [], sel: null, selEdge: '',
+  view: { x: 80, y: 70, z: 1 }, running: false,
+  node: {}, outputs: [], dir: '', cm: 'text',
+  /* 画布默认是预览态：只显示结构、首帧和提示词，不加载视频；
+     导出只做剪辑合成（不调视频接口），rendered=true 后画布切到成片。 */
+  rendered: false, exporting: false, shown: {},
+  drag: null, link: null, pan: null, pendingImg: null,
+  hist: [], space: false, saveTimer: 0,
+};
+
+const wfNewId = () => 'wf_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const wfNodeOf = id => (WF.doc ? WF.doc.nodes.find(n => n.id === id) : null);
+const wfNodeEl = id => document.querySelector('#wfNodes .wf-node[data-id="' + id + '"]');
+
+function wfOpen() {
+  const el = $('#wfLayer');
+  if (!el || !S.conv) return;
+  const sid = S.conv.sid;
+  el.classList.remove('hidden');
+  WF.open = true;
+  if (WF.sid !== sid || !WF.doc) {
+    WF.sid = sid;
+    WF.doc = { id: wfNewId(), sid, name: '未命名工作流', nodes: [], edges: [] };
+    WF.sel = null; WF.node = {}; WF.outputs = []; WF.hist = [];
+    WF.rendered = false; WF.exporting = false; WF.shown = {};
+    WF.autoOpened = false;
+    const nm = $('#wfName'); if (nm) nm.value = WF.doc.name;
+  }
+  wfCmSet(WF.cm);
+  call('workflowList', { sid });
+  wfRenderAll();
+}
+
+function wfClose() {
+  clearTimeout(WF.saveTimer);
+  if (WF.doc && (WF.doc.nodes || []).length) wfSave(true);
+  $('#wfLayer')?.classList.add('hidden');
+  WF.open = false;
+  WF.link = null; WF.drag = null; WF.pan = null; WF.selEdge = '';
+}
+
+function wfStat(text, cls) {
+  const el = $('#wfStat');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = 'wf-stat' + (cls ? ' ' + cls : '');
+}
+
+/* ---------- 视图 ---------- */
+function wfApplyView() {
+  const w = $('#wfWorld');
+  if (w) w.style.transform = 'translate(' + WF.view.x + 'px,' + WF.view.y + 'px) scale(' + WF.view.z + ')';
+  const v = $('#wfZoomVal');
+  if (v) v.textContent = Math.round(WF.view.z * 100) + '%';
+  wfPlaceActions();
+}
+
+function wfZoomAt(cx, cy, k) {
+  const cv = $('#wfCanvas');
+  if (!cv) return;
+  const r = cv.getBoundingClientRect();
+  const z0 = WF.view.z, z1 = Math.max(0.2, Math.min(2.2, z0 * k));
+  const px = cx - r.left, py = cy - r.top;
+  WF.view.x = px - (px - WF.view.x) * (z1 / z0);
+  WF.view.y = py - (py - WF.view.y) * (z1 / z0);
+  WF.view.z = z1;
+  wfApplyView();
+}
+
+/* 缩放到看得见全部节点：打开工作流时先给个全景，别让人对着空白发呆 */
+function wfFit() {
+  const cv = $('#wfCanvas');
+  if (!cv) return;
+  const nodes = WF.doc ? WF.doc.nodes : [];
+  if (!nodes.length) { WF.view = { x: 80, y: 70, z: 1 }; wfApplyView(); return; }
+  const minX = Math.min(...nodes.map(n => n.x));
+  const minY = Math.min(...nodes.map(n => n.y));
+  const maxX = Math.max(...nodes.map(n => n.x + WF_NW));
+  const maxY = Math.max(...nodes.map(n => n.y + 200));
+  const pad = 80;
+  // 属性面板浮在右边，算可视宽度时把它让出来，别让节点钻到面板底下
+  const insp = $('#wfInsp');
+  const padR = insp && !insp.classList.contains('hidden') ? 292 : 0;
+  const bw = Math.max(240, maxX - minX), bh = Math.max(180, maxY - minY);
+  const z = Math.max(0.3, Math.min(1, Math.min((cv.clientWidth - pad * 2 - padR) / bw, (cv.clientHeight - pad * 2 - 120) / bh)));
+  WF.view.z = z;
+  WF.view.x = (cv.clientWidth - padR - bw * z) / 2 - minX * z;
+  WF.view.y = (cv.clientHeight - bh * z) / 2 - minY * z - 20;
+  wfApplyView();
+}
+
+function wfToWorld(cx, cy) {
+  const r = $('#wfCanvas').getBoundingClientRect();
+  return { x: (cx - r.left - WF.view.x) / WF.view.z, y: (cy - r.top - WF.view.y) / WF.view.z };
+}
+
+function wfViewCenter() {
+  const cv = $('#wfCanvas');
+  if (!cv) return { x: 300, y: 240 };
+  return { x: (cv.clientWidth / 2 - WF.view.x) / WF.view.z, y: (cv.clientHeight / 2 - WF.view.y) / WF.view.z };
+}
+
+const wfCurve = (x1, y1, x2, y2) => {
+  const dx = Math.max(46, Math.abs(x2 - x1) * 0.5);
+  return `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+};
+
+const wfEdgeKey = e => e.from + '>' + e.to + '>' + (e.port || '');
+
+/* ---------- 撤销 ---------- */
+function wfSnap() {
+  if (!WF.doc) return;
+  WF.hist.push(JSON.stringify({ nodes: WF.doc.nodes, edges: WF.doc.edges }));
+  if (WF.hist.length > 40) WF.hist.shift();
+}
+function wfPushSnap(str) {
+  if (!str) return;
+  WF.hist.push(str);
+  if (WF.hist.length > 40) WF.hist.shift();
+}
+function wfUndo() {
+  if (!WF.open) return;
+  if (!WF.hist.length) { toast('没有可撤销的操作'); return; }
+  const s = JSON.parse(WF.hist.pop());
+  WF.doc.nodes = s.nodes || [];
+  WF.doc.edges = s.edges || [];
+  WF.sel = null; WF.selEdge = '';
+  wfRenderAll(); wfTouch();
+  toast('已撤销');
+}
+
+/* ---------- 渲染 ---------- */
+function wfRenderAll() {
+  wfRenderNodes(); wfRenderEdges(); wfRenderInsp(); wfRenderList(); wfButtons(); wfPlaceActions();
+}
+
+function wfNodeTitle(n) {
+  if (!WF.doc) return '';
+  if (n.type === 'output') return '成片';
+  const same = WF.doc.nodes.filter(x => x.type === n.type);
+  const i = Math.max(0, same.findIndex(x => x.id === n.id)) + 1;
+  const label = n.type === 'video' ? '镜头 ' : n.type === 'text' ? '脚本 '
+    : n.type === 'clip' ? '素材 ' : n.type === 'code' ? '动画 ' : '参考图 ';
+  return label + i;
+}
+
+function wfNodeMeta(n) {
+  if (n.type === 'text') return ((n.text || '').length ? (n.text || '').length + ' 字' : '空');
+  if (n.type === 'image') return '本地图';
+  if (n.type === 'video') return (n.path || '').trim()
+    ? (wfIsVideoPath(n.path) ? '本地视频' : '本地图片')
+    : n.model ? String(n.model).split('/').pop() : '默认模型';
+  if (n.type === 'clip') return wfIsVideoPath(n.path) ? '视频素材' : '图片素材';
+  if (n.type === 'code') return ((n.code || '').split('\n').length || 0) + ' 行 · ' + (n.duration || 5) + 's';
+  return '导出';
+}
+
+const wfIsVideoPath = p => /\.(mp4|mov|webm|mkv|avi|m4v)(\?|$)/i.test(String(p || ''));
+const wfIsHtmlPath = p => /\.(html?|htm)(\?|$)/i.test(String(p || ''));
+
+function wfNodeHtml(n) {
+  const t = WF_TYPES[n.type] || WF_TYPES.text;
+  const st = WF.node[n.id] || {};
+  const stateCls = st.state === 'ok' ? ' ok' : st.state === 'err' ? ' err' : st.state === 'run' ? ' run' : '';
+  const cls = 'wf-node' + (WF.sel === n.id ? ' sel' : '') + stateCls;
+  const ratio = n.ratio || '16:9';
+  const mediaCls = 'wf-media' + (ratio === '9:16' ? ' portrait' : ratio === '1:1' ? ' square' : '');
+
+  let media = '', footer = '';
+
+  if (n.type === 'text') {
+    media = '<div class="' + mediaCls + '">' +
+      (n.text ? '<p>' + esc(n.text) + '</p>' : '<div class="wf-empty">空脚本 · 选中后右边写</div>') + '</div>';
+  } else if (n.type === 'image') {
+    media = '<div class="' + mediaCls + '">' +
+      (n.url ? '<img src="' + esc(n.url) + '" alt="" draggable="false">'
+             : '<div class="wf-ph">' + WF_ICONS.image + '<em>未选图</em></div>') + '</div>';
+    const base = (n.path || '').split(/[\\/]/).pop() || '';
+    footer = '<div class="wf-tb"><div class="wf-one">' + esc(base || '点右边「选择本地图片」') + '</div></div>';
+  } else if (n.type === 'video') {
+    const lp = (n.path || '').trim();
+    const localVid = wfIsVideoPath(lp);
+    const posterEdge = (WF.doc.edges || []).find(e => e.to === n.id && e.port === 'first');
+    const poster = posterEdge ? (wfNodeOf(posterEdge.from) || {}).url : '';
+    // 预览态不加载视频：优先显示首帧图，没有就显示占位；导出（或用户主动重跑该节点）后才切视频
+    // 直接挂了本地文件：本身就是素材，不用生成，直接预览
+    const showVideo = !!st.video && (WF.rendered || WF.shown[n.id]);
+    const inner = lp
+      ? (localVid && n.url
+          ? '<video src="' + esc(n.url) + '" muted playsinline preload="metadata"></video>'
+          : n.url
+            ? '<img src="' + esc(n.url) + '" alt="" draggable="false">'
+            : '<div class="wf-ph">' + WF_ICONS.video + '<em>本地素材</em></div>')
+      : showVideo ? '<video src="' + esc(st.video) + '" muted playsinline preload="metadata"></video>'
+      : poster ? '<img src="' + esc(poster) + '" alt="" draggable="false">'
+      : '<div class="wf-ph">' + WF_ICONS.video + '<em>' + (posterEdge ? '图生视频' : '文生视频') + '</em></div>';
+    media = '<div class="' + mediaCls + '">' + inner +
+      '<div class="wf-badges"><span>' + (lp ? '本地' : poster ? '首帧预览' : esc(ratio)) + '</span><span>' + (n.duration || 5) + 's</span></div></div>';
+    const fileBase = (lp.split(/[\\/]/).pop() || '');
+    let line = lp ? '<div class="wf-one">' + esc(fileBase) + ' · 本地素材，不调接口</div>'
+      : n.prompt ? '<div class="wf-2l">' + esc(n.prompt) + '</div>'
+      : '<div class="wf-one" style="color:#AEAEB6">' + (poster ? '首帧图只作参考，还没生成片段' : '提示词取上游「脚本」节点') + '</div>';
+    if (st.state === 'err') line = '<div class="wf-err">' + esc(st.text || '失败') + '</div>';
+    else if (st.state === 'skip') line = '<div class="wf-one" style="color:#B26A00">⏸ ' + esc(st.text || '已跳过') + '</div>';
+    else if (st.state === 'ok') line = '<div class="wf-one wf-okline">✓ ' +
+      (st.ms ? (st.ms / 1000).toFixed(1) + 's · ' : '') + esc(st.text || '完成') + '</div>';
+    footer = '<div class="wf-tb">' + line + '</div>';
+  } else if (n.type === 'clip') {
+    const isVid = wfIsVideoPath(n.path || n.url);
+    const inner = !n.url
+      ? '<div class="wf-ph">' + WF_ICONS.clip + '<em>未选素材</em></div>'
+      : isVid
+        ? '<video src="' + esc(n.url) + '" muted playsinline preload="metadata"></video>'
+        : '<img src="' + esc(n.url) + '" alt="" draggable="false">';
+    media = '<div class="' + mediaCls + '">' + inner +
+      '<div class="wf-badges"><span>' + (isVid ? '视频' : '图片') + '</span>' +
+      (isVid ? '' : '<span>' + (n.duration || 3) + 's</span>') + '</div></div>';
+    const base = (n.path || '').split(/[\\/]/).pop() || '';
+    footer = '<div class="wf-tb"><div class="wf-one">' + esc(base || '点右边「选择视频 / 图片」') + '</div></div>';
+  } else if (n.type === 'code') {
+    // 预览态只显示代码，不加载产物；生成过（或用户主动重跑）才切视频
+    const showVideo = !!st.video && (WF.rendered || WF.shown[n.id]);
+    const src = (n.code || '').trim();
+    const preview = src
+      ? '<pre class="wf-code">' + esc(src.split('\n').slice(0, 7).join('\n')) + '</pre>'
+      : '<div class="wf-ph">' + WF_ICONS.code + '<em>还没写脚本</em></div>';
+    media = '<div class="' + mediaCls + '">' +
+      (showVideo ? '<video src="' + esc(st.video) + '" muted playsinline preload="metadata"></video>' : preview) +
+      '<div class="wf-badges"><span>' + esc(ratio) + '</span><span>' + (n.duration || 5) + 's</span></div></div>';
+    let line = '<div class="wf-one" style="color:#AEAEB6">代码动画 · ' +
+      ((n.cmd || '').trim() ? '渲染命令' : wfIsHtmlPath(n.path) ? '网页场景' : 'Python 画帧') +
+      ' · 本地渲染，不花额度</div>';
+    if (st.state === 'err') line = '<div class="wf-err">' + esc(st.text || '失败') + '</div>';
+    else if (st.state === 'ok') line = '<div class="wf-one wf-okline">✓ ' +
+      (st.ms ? (st.ms / 1000).toFixed(1) + 's · ' : '') + esc(st.text || '已生成片段') + '</div>';
+    footer = '<div class="wf-tb">' + line + '</div>';
+  } else {
+    const inner = st.video && WF.rendered
+      ? '<video src="' + esc(st.video) + '" muted playsinline preload="metadata"></video>'
+      : '<div class="wf-ph">' + WF_ICONS.output + '<em>导出时合成一条</em></div>';
+    media = '<div class="' + mediaCls + '">' + inner + '</div>';
+    let line = '<div class="wf-one">点右上角「导出成片」按连线顺序合成</div>';
+    if (st.state === 'err') line = '<div class="wf-err">' + esc(st.text || '失败') + '</div>';
+    else if (st.state === 'skip') line = '<div class="wf-one" style="color:#B26A00">⏸ ' + esc(st.text || '已跳过') + '</div>';
+    else if (st.state === 'ok') line = '<div class="wf-one wf-okline">✓ ' + esc(st.text || '就绪') + '</div>';
+    footer = '<div class="wf-tb">' + line + '</div>';
+  }
+
+  let pins = '';
+  (t.ins || []).forEach((k, i) => {
+    const top = WF_PORT_TOP + i * WF_PORT_GAP - 5;
+    pins += '<div class="wf-port in" data-port="' + k + '" title="' + (WF_IN_LABEL[k] || k) +
+      '" style="top:' + top + 'px"></div>' +
+      '<span class="wf-port-label" style="top:' + (top + 5) + 'px">' + (WF_IN_LABEL[k] || k) + '</span>';
+  });
+  (t.outs || []).forEach((k, i) => {
+    pins += '<div class="wf-port out" data-port="' + k + '" title="拖出去连线" style="top:' +
+      (WF_PORT_TOP + i * WF_PORT_GAP - 5) + 'px"></div>';
+  });
+
+  const ring = st.state
+    ? '<div class="wf-ring">' + (st.state === 'ok' ? '✓' : st.state === 'err' ? '!' : st.state === 'skip' ? '⏸' : '') + '</div>'
+    : '';
+
+  return '<div class="' + cls + '" data-id="' + n.id + '" data-type="' + n.type +
+    '" style="left:' + Math.round(n.x) + 'px;top:' + Math.round(n.y) + 'px">' +
+    '<div class="wf-nt"><b>' + esc(wfNodeTitle(n)) + '</b><span>' + esc(wfNodeMeta(n)) + '</span></div>' +
+    '<div class="wf-card">' + media + ring + footer + '</div>' +
+    pins + '</div>';
+}
+
+function wfRenderNodes() {
+  const box = $('#wfNodes');
+  if (!box || !WF.doc) return;
+  box.innerHTML = (WF.doc.nodes || []).map(wfNodeHtml).join('');
+  const hint = $('#wfHint');
+  if (hint) hint.classList.toggle('hidden', (WF.doc.nodes || []).length > 0);
+}
+
+function wfRenderEdges() {
+  const svg = $('#wfEdges');
+  if (!svg || !WF.doc) return;
+  const out = [];
+  for (const e of WF.doc.edges || []) {
+    const a = wfNodeOf(e.from), b = wfNodeOf(e.to);
+    if (!a || !b) continue;
+    const tB = WF_TYPES[b.type] || WF_TYPES.text;
+    const idx = Math.max(0, (tB.ins || []).indexOf(e.port || (tB.ins || [])[0]));
+    const ey = b.y + WF_PORT_TOP + idx * WF_PORT_GAP;
+    const d = wfCurve(a.x + WF_NW, a.y + WF_PORT_TOP, b.x, ey);
+    const on = WF.selEdge === wfEdgeKey(e);
+    out.push('<path class="wf-edge' + (on ? ' on' : '') + '" d="' + d + '"></path>' +
+      '<polygon class="wf-arrow" points="' + (b.x - 9) + ',' + (ey - 3.4) + ' ' +
+      (b.x - 9) + ',' + (ey + 3.4) + ' ' + (b.x - 1) + ',' + ey + '"></polygon>' +
+      '<path class="wf-edge-hit" data-e="' + wfEdgeKey(e) + '" d="' + d + '"></path>');
+  }
+  svg.innerHTML = out.join('');
+}
+
+function wfDrawTemp(cx, cy) {
+  const svg = $('#wfEdges');
+  if (!svg || !WF.link) return;
+  const a = wfNodeOf(WF.link.from);
+  if (!a) return;
+  const w = wfToWorld(cx, cy);
+  let p = svg.querySelector('path.wf-tmp');
+  if (!p) {
+    p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('class', 'wf-tmp');
+    svg.appendChild(p);
+  }
+  p.setAttribute('d', wfCurve(a.x + WF_NW, a.y + WF_PORT_TOP, w.x, w.y));
+}
+
+/* ---------- 选中 / 操作条 ---------- */
+function wfSelect(id) {
+  WF.sel = id || null;
+  WF.selEdge = '';
+  const box = $('#wfNodes');
+  if (box) box.querySelectorAll('.wf-node').forEach(el => el.classList.toggle('sel', el.dataset.id === WF.sel));
+  wfRenderInsp();
+  wfPlaceActions();
+  if (WF.sel) wfReveal(wfNodeOf(WF.sel));
+}
+
+/* 选中/新建的节点如果钻到右边属性面板或底部面板底下，就把画布挪一下，
+   而不是让用户自己去猜它在哪儿 */
+function wfReveal(n) {
+  const cv = $('#wfCanvas');
+  if (!cv || !n) return;
+  const insp = $('#wfInsp');
+  const padR = insp && !insp.classList.contains('hidden') ? 300 : 12;
+  const z = WF.view.z;
+  const left = WF.view.x + n.x * z;
+  const right = left + WF_NW * z;
+  const el = wfNodeEl(n.id);
+  const h = (el ? el.offsetHeight : 190) * z;
+  const top = WF.view.y + n.y * z;
+  let dx = 0, dy = 0;
+  if (right > cv.clientWidth - padR) dx = cv.clientWidth - padR - right;
+  if (left + dx < 56) dx = 56 - left;
+  if (top < 54) dy = 54 - top;
+  if (top + h > cv.clientHeight - 132) dy = cv.clientHeight - 132 - (top + h);
+  if (dx || dy) { WF.view.x += dx; WF.view.y += dy; wfApplyView(); }
+}
+
+function wfPlaceActions() {
+  const bar = $('#wfActions');
+  if (!bar) return;
+  const n = WF.sel && WF.open ? wfNodeOf(WF.sel) : null;
+  if (!n) { bar.classList.add('hidden'); return; }
+  bar.classList.remove('hidden');
+  const z = WF.view.z;
+  const cx = WF.view.x + (n.x + WF_NW / 2) * z;
+  let top = WF.view.y + n.y * z - 9;
+  const el = wfNodeEl(n.id);
+  const hpx = el ? el.offsetHeight * z : 190;
+  let below = false;
+  if (top < 48) { below = true; top = WF.view.y + n.y * z + hpx + 9; }
+  bar.classList.toggle('below', below);
+  bar.style.left = Math.round(cx) + 'px';
+  bar.style.top = Math.round(top) + 'px';
+  const tt = $('#wfActTitle');
+  if (tt) tt.textContent = wfNodeTitle(n);
+  bar.querySelectorAll('.wf-act').forEach(b => {
+    const a = b.dataset.act;
+    const off = (a === 'rerun' && n.type !== 'video' && n.type !== 'output' && n.type !== 'code')
+      || (a === 'board' && n.type !== 'video');
+    b.classList.toggle('off', !!off);
+  });
+}
+
+/* ---------- 增删改 ---------- */
+function wfAddNode(type, wx, wy, extra) {
+  if (!WF.doc) return null;
+  const n = Object.assign({
+    id: 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+    type, x: Math.round(wx), y: Math.round(wy),
+    text: '', path: '', url: '', prompt: '', code: '', cmd: '', ratio: '16:9', duration: 5, model: '',
+  }, extra || {});
+  // 代码动画给一段能直接跑的示例，别让人对着空白编辑器发呆
+  if (type === 'code' && !(n.code || '').trim()) n.code = WF_CODE_TPL;
+  WF.doc.nodes.push(n);
+  return n;
+}
+
+function wfDelNode(id) {
+  if (!WF.doc || !id) return;
+  wfSnap();
+  WF.doc.nodes = WF.doc.nodes.filter(n => n.id !== id);
+  WF.doc.edges = WF.doc.edges.filter(e => e.from !== id && e.to !== id);
+  delete WF.node[id];
+  if (WF.sel === id) WF.sel = null;
+  wfRenderAll(); wfTouch();
+}
+
+function wfDelEdge(key) {
+  if (!WF.doc || !key) return;
+  wfSnap();
+  WF.doc.edges = WF.doc.edges.filter(x => wfEdgeKey(x) !== key);
+  WF.selEdge = '';
+  wfRenderEdges(); wfRenderNodes(); wfTouch();
+}
+
+/* 连线：来源的输出口类型必须和目标输入口对得上（text→提示词、image→首帧、video→成片） */
+function wfConnect(from, to, port) {
+  if (!from || !to || from === to || !WF.doc) return false;
+  const a = wfNodeOf(from), b = wfNodeOf(to);
+  if (!a || !b) return false;
+  const src = ((WF_TYPES[a.type] || {}).outs || [])[0] || '';
+  const want = port === 'first' ? 'image' : port === 'video' ? 'video' : 'text';
+  if (src !== want) {
+    toast('这个口只能接「' + (want === 'image' ? '图片' : want === 'video' ? '视频' : '脚本') + '」节点', 'error');
+    return false;
+  }
+  if (port === 'first') WF.doc.edges = WF.doc.edges.filter(e => !(e.to === to && e.port === 'first'));
+  if (!WF.doc.edges.some(e => wfEdgeKey(e) === wfEdgeKey({ from, to, port })))
+    WF.doc.edges.push({ from, to, port: port || '' });
+  return true;
+}
+
+/* ---------- 属性面板 ---------- */
+function wfField(label, inner) {
+  return '<div class="wf-field"><label>' + label + '</label>' + inner + '</div>';
+}
+
+function wfRenderInsp() {
+  const box = $('#wfInsp');
+  if (!box) return;
+  const n = WF.sel ? wfNodeOf(WF.sel) : null;
+  if (!n) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  const t = WF_TYPES[n.type] || WF_TYPES.text;
+  const base = (n.path || '').split(/[\\/]/).pop() || '';
+  box.classList.remove('hidden');
+
+  let html = '<button class="wf-x" data-x="1" title="收起">✕</button>' +
+    '<h4>' + WF_ICONS[n.type] + esc(wfNodeTitle(n)) + '</h4>' +
+    '<span class="wf-node-tag"><i style="background:' + t.color + '"></i>' + t.n + '</span>';
+
+  if (n.type === 'text') {
+    html += wfField('脚本 / 提示词', '<textarea data-f="text" placeholder="画面、镜头运动、风格…">' + esc(n.text) + '</textarea>');
+    html += '<div class="wf-path">文字节点会被下游视频当作提示词；空节点则汇总上游文字。</div>';
+  } else if (n.type === 'image') {
+    html += '<div class="wf-field"><label>图片</label>' +
+      '<button class="wf-btn" id="wfPickImg" style="width:100%">选择本地图片</button>' +
+      (base ? '<div class="wf-path">' + esc(base) + '</div>' : '') + '</div>';
+    const ds = S.designs || [];
+    if (ds.length) {
+      html += '<div class="wf-field"><label>或从本对话的设计稿里挑</label><div class="wf-picks">' +
+        ds.slice(0, 6).map(d => '<button class="wf-pick" data-pick="' + esc(d.id) + '">' +
+          (d.png ? '<img src="' + esc(d.png) + '" alt="">' : '') +
+          '<span>' + esc(d.name) + ' v' + d.version + '</span></button>').join('') + '</div></div>';
+    }
+    html += '<div class="wf-path">接到视频节点的「首帧」口，就是图生视频。</div>';
+  } else if (n.type === 'clip') {
+    html += '<div class="wf-field"><label>素材</label>' +
+      '<button class="wf-btn" id="wfPickMedia" style="width:100%">选择本地视频 / 图片</button>' +
+      (base ? '<div class="wf-path">' + esc(base) + '</div>' : '') + '</div>';
+    if (!wfIsVideoPath(n.path)) {
+      html += wfField('图片停留时长（秒）', '<input type="number" min="1" max="60" data-f="duration" value="' + (n.duration || 3) + '">');
+    }
+    html += '<div class="wf-path">素材按连线顺序进「成片」；图片在导出时按停留时长转成片段，视频统一转成 30fps 后拼接。</div>';
+  } else if (n.type === 'code') {
+    html += wfField('① Python 脚本（自己画帧，别在这里编码 mp4）',
+      '<textarea data-f="code" class="wf-code-edit" spellcheck="false" placeholder="import dsanim…">' + esc(n.code || '') + '</textarea>');
+    html += wfField('② 或者：渲染命令（任何能在命令行跑出画面的程序）',
+      '<textarea data-f="cmd" class="wf-code-edit" style="min-height:64px" spellcheck="false" ' +
+      'placeholder="node render.js --from {from} --dur {dur} --fps {fps} --out &quot;{out}&quot;">' +
+      esc(n.cmd || '') + '</textarea>' +
+      '<div class="wf-path" style="margin-top:6px">可用变量：<code>{out}</code> <code>{frames}</code> <code>{dir}</code> ' +
+      '<code>{work}</code> <code>{from}</code> <code>{dur}</code> <code>{fps}</code> <code>{w}</code> ' +
+      '<code>{h}</code> <code>{total}</code>；上游脚本走环境变量 <code>%DS_TEXT%</code>。' +
+      '带空格的路径请自己加引号。</div>');
+    html += wfField('③ 或者：HTML / three.js 场景入口',
+      '<input data-f="path" value="' + esc(n.path || '') + '" placeholder="C:\\项目\\index.html">' +
+      '<div class="wf-path" style="margin-top:6px">选一个网页动画入口，逐帧定帧后本地编码。' +
+      '页面需要暴露 <code>seekTo(t)</code> + <code>getCanvasDataURL()</code>（或 <code>dsSeek/dsGrab</code>）。</div>');
+    html += '<div class="wf-row"><div class="wf-field"><label>画幅</label><select data-f="ratio">' +
+      ['16:9', '9:16', '1:1', '4:3', '3:4'].map(r => '<option value="' + r + '"' + (n.ratio === r ? ' selected' : '') + '>' + r + '</option>').join('') +
+      '</select></div><div class="wf-field"><label>时长</label><input type="number" min="1" max="60" data-f="duration" value="' + (n.duration || 5) + '"></div></div>';
+    html += '<div class="wf-path">三种方式<b>从上往下优先</b>：填了渲染命令就按命令走，其次 HTML 入口，最后才是 Python 脚本。' +
+      '上游「脚本」节点的文字会通过 <code>DS_TEXT</code> 传进来。全程本地渲染，<b>不调视频接口、不花额度</b>。</div>';
+    html += '<button class="wf-btn" id="wfRunNode" style="width:100%;margin-top:8px">只重跑这个动画</button>';
+  } else if (n.type === 'video') {
+    const lp = (n.path || '').trim();
+    html += '<div class="wf-field"><label>本段素材</label>' +
+      '<button class="wf-btn" id="wfPickMedia" style="width:100%">' +
+      (lp ? '换一个本地视频 / 图片' : '直接用本地视频 / 图片（不调接口、不要 Key）') + '</button>' +
+      (lp ? '<div class="wf-path">' + esc(base) +
+        ' · <a href="#" data-clear-media="1" style="color:var(--blue-600)">清除，改回生成</a></div>' : '') + '</div>';
+    if (lp) {
+      html += '<div class="wf-path">这一段直接用本地文件当素材进成片：不用「生成片段」、不用视频 Key，导出时按连线顺序合成。</div>';
+    }
+    html += wfField('提示词', '<textarea data-f="prompt" placeholder="留空则用上游「脚本」节点">' + esc(n.prompt) + '</textarea>');
+    html += '<div class="wf-row"><div class="wf-field"><label>画幅</label><select data-f="ratio">' +
+      ['16:9', '9:16', '1:1', '4:3', '3:4'].map(r => '<option value="' + r + '"' + (n.ratio === r ? ' selected' : '') + '>' + r + '</option>').join('') +
+      '</select></div><div class="wf-field"><label>时长</label><select data-f="duration">' +
+      [5, 10].map(s => '<option value="' + s + '"' + ((n.duration || 5) === s ? ' selected' : '') + '>' + s + ' 秒</option>').join('') +
+      '</select></div></div>';
+    html += wfField('模型（留空用「设置 → 视频」里的）', '<input data-f="model" value="' + esc(n.model) + '" placeholder="cogvideox-flash / seedance…">');
+    html += '<div class="wf-path">首帧：把「图片」节点连到左边的「首帧」口；不连就是文生视频。</div>';
+    html += '<button class="wf-btn" id="wfRunNode" style="width:100%;margin-top:8px">只重跑这个镜头</button>';
+  } else {
+    html += '<div class="wf-path">把「视频」/「素材」节点连到这里。导出只做剪辑合成，不会去调视频接口；缺镜头会提示先运行。成片会导出到「视频 / DeepSleep」。</div>';
+    if (WF.outputs && WF.outputs.length) {
+      html += '<div class="wf-field" style="margin-top:10px"><label>上次成片</label>' +
+        WF.outputs.slice(0, 3).map(u => '<video src="' + esc(u) + '" controls preload="metadata" style="width:100%;border-radius:7px;margin-bottom:6px"></video>').join('') + '</div>';
+    }
+  }
+
+  html += '<div style="margin-top:10px"><button class="wf-btn danger" id="wfDelNode" style="width:100%">删除这个节点</button></div>';
+  box.innerHTML = html;
+}
+
+function wfRenderList() {
+  const box = $('#wfList');
+  if (!box) return;
+  const cur = WF.doc ? WF.doc.id : '';
+  const items = WF.list || [];
+  box.innerHTML = '<div class="wf-empty" style="padding:2px 6px 8px">我的工作流</div>' + (items.length
+    ? items.map(d => '<div class="wf-item' + (d.id === cur ? ' on' : '') + '" data-wid="' + esc(d.id) + '">' +
+        '<div class="t">' + esc(d.name || '未命名') + '</div>' +
+        '<div class="s">' + (d.nodes || 0) + ' 个节点 · ' + esc(String(d.updated || '').slice(5, 16)) + '</div></div>').join('')
+    : '<div class="wf-empty">还没有保存过的工作流。<br>在下面写一句，右边点箭头就能落第一个节点。</div>');
+}
+
+function wfButtons() {
+  $('#wfStop')?.classList.toggle('hidden', !WF.running);
+  $('#wfUndo')?.classList.toggle('disabled', !WF.hist.length);
+  const run = $('#wfRun');
+  if (run) {
+    run.disabled = WF.running || WF.exporting;
+    run.textContent = WF.running ? '生成中…' : '▶ 生成片段';
+  }
+  const ex = $('#wfExport');
+  if (ex) {
+    ex.disabled = WF.running || WF.exporting;
+    ex.textContent = WF.exporting ? '合成中…' : '导出成片';
+  }
+}
+
+/* ---------- 保存 ---------- */
+function wfTouch() {
+  if (!WF.open || !WF.doc) return;
+  clearTimeout(WF.saveTimer);
+  WF.saveTimer = setTimeout(() => wfSave(true), 1400);
+}
+
+async function wfSave(silent) {
+  if (!WF.doc) return false;
+  clearTimeout(WF.saveTimer);
+  const nm = $('#wfName');
+  WF.doc.name = ((nm && nm.value) || '未命名工作流').trim() || '未命名工作流';
+  if (nm) nm.value = WF.doc.name;
+  const r = await call('workflowSave', { sid: WF.sid, doc: WF.doc });
+  if (!r || r.ok === false) {
+    if (!silent) toast('保存失败：' + ((r && r.err) || '未知错误'), 'error');
+    return false;
+  }
+  if (!silent) toast('工作流已保存');
+  return true;
+}
+
+/* ---------- 运行 ---------- */
+async function wfRun() {
+  if (WF.running || !WF.doc) return;
+  if (!(WF.doc.nodes || []).length) { toast('画布是空的：从左边拖节点，或在下面写一句'); return; }
+  if (!(await wfSave(true))) return;
+  WF.node = {}; WF.outputs = []; WF.running = true;
+  wfStat('正在运行…', 'hot');
+  wfButtons(); wfRenderNodes(); wfPlaceActions();
+  call('workflowRun', { sid: WF.sid, wid: WF.doc.id });
+}
+
+async function wfRunNode(n) {
+  if (WF.running || !n) { toast('已经有一个运行在跑，等它结束'); return; }
+  if (!(await wfSave(true))) return;
+  WF.running = true;
+  wfStat('正在重跑「' + wfNodeTitle(n) + '」…', 'hot');
+  wfButtons();
+  call('workflowRun', { sid: WF.sid, wid: WF.doc.id, node: n.id });
+}
+
+function wfNewDoc() {
+  if (WF.doc && (WF.doc.nodes || []).length) wfSave(true);
+  const sid = WF.sid || (S.conv && S.conv.sid) || 0;
+  WF.doc = { id: wfNewId(), sid, name: '新建工作流', nodes: [], edges: [] };
+  WF.sel = null; WF.selEdge = ''; WF.node = {}; WF.outputs = []; WF.hist = [];
+  WF.rendered = false; WF.exporting = false; WF.shown = {};
+  const nm = $('#wfName'); if (nm) nm.value = WF.doc.name;
+  wfStat('');
+  $('#wfList')?.classList.add('hidden');
+  wfRenderAll();
+}
+
+/* ---------- 操作条 ---------- */
+function wfDoAct(act) {
+  const n = WF.sel ? wfNodeOf(WF.sel) : null;
+  if (act === 'close') { wfSelect(null); return; }
+  if (!n) return;
+  if (act === 'del') { wfDelNode(n.id); return; }
+  if (act === 'full') { wfFull(n); return; }
+  if (act === 'rerun') { wfRunNode(n); return; }
+  if (act === 'dup') {
+    wfSnap();
+    const c = JSON.parse(JSON.stringify(n));
+    c.id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    c.x += 34; c.y += 44;
+    WF.doc.nodes.push(c);
+    (WF.doc.edges || []).filter(e => e.to === n.id).forEach(e => WF.doc.edges.push({ from: e.from, to: c.id, port: e.port || '' }));
+    wfRenderAll(); wfSelect(c.id); wfTouch();
+    return;
+  }
+  if (act === 'board') { wfBoard(n); return; }
+}
+
+/* 分镜拆解：把这条镜头的提示词按近景 / 中景 / 远景拆成三条并排的镜头 */
+function wfBoard(n) {
+  if (!n || n.type !== 'video') return;
+  let base = (n.prompt || '').trim();
+  if (!base) {
+    const up = (WF.doc.edges || []).filter(e => e.to === n.id && e.port !== 'first')
+      .map(e => wfNodeOf(e.from)).find(x => x && x.type === 'text');
+    base = up ? (up.text || '').trim() : '';
+  }
+  if (!base) { toast('这条镜头还没有提示词：先在右边写一句，或连一个脚本节点'); return; }
+
+  wfSnap();
+  const shots = ['近景', '中景', '远景'];
+  const ups = (WF.doc.edges || []).filter(e => e.to === n.id);
+  shots.forEach((s, i) => {
+    if (i === 0) { n.prompt = base + '，' + s; return; }
+    const c = JSON.parse(JSON.stringify(n));
+    c.id = 'n' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    c.x = n.x + i * (WF_NW + 56);
+    c.y = n.y;
+    c.prompt = base + '，' + s;
+    WF.doc.nodes.push(c);
+    ups.forEach(e => WF.doc.edges.push({ from: e.from, to: c.id, port: e.port || '' }));
+  });
+  wfRenderAll(); wfTouch();
+  toast('已按近景 / 中景 / 远景拆成 3 个镜头，提示词可以各自改');
+}
+
+/* ---------- 全屏预览 ---------- */
+function wfFull(n) {
+  const st = WF.node[n.id] || {};
+  const body = $('#wfViewerBody');
+  if (!body) return;
+  if (n.type === 'text') body.innerHTML = '<p>' + esc(n.text || '（空脚本）') + '</p>';
+  else if (st.video) body.innerHTML = '<video src="' + esc(st.video) + '" controls autoplay loop></video>';
+  else if (n.type === 'clip' && n.url) body.innerHTML = wfIsVideoPath(n.path || n.url)
+    ? '<video src="' + esc(n.url) + '" controls autoplay loop></video>'
+    : '<img src="' + esc(n.url) + '" alt="">';
+  else if (n.url) body.innerHTML = '<img src="' + esc(n.url) + '" alt="">';
+  else if (st.image) body.innerHTML = '<img src="' + esc(st.image) + '" alt="">';
+  else { toast('这个节点还没有产物'); return; }
+  $('#wfViewer')?.classList.remove('hidden');
+}
+function wfCloseViewer() { $('#wfViewer')?.classList.add('hidden'); $('#wfViewerBody').innerHTML = ''; }
+
+/* ---------- 底部创作面板 ---------- */
+function wfCmSet(kind) {
+  WF.cm = WF_TYPES[kind] ? kind : 'text';
+  document.querySelectorAll('.wf-cm-tab').forEach(b => b.classList.toggle('on', b.dataset.cm === WF.cm));
+  const ta = $('#wfPrompt');
+  if (ta) { ta.placeholder = WF_TYPES[WF.cm].ph; ta.value = ''; wfCmCount(); }
+  const isVideo = WF.cm === 'video';
+  const isImage = WF.cm === 'image';
+  const isCode = WF.cm === 'code';
+  ['#wfRatio'].forEach(q => { const el = $(q); if (el) el.disabled = !(isVideo || isImage || isCode); });
+  ['#wfDur', '#wfModel'].forEach(q => { const el = $(q); if (el) el.disabled = !(isVideo || isCode); });
+  const tip = document.querySelector('.wf-cm-tip');
+  if (tip) tip.textContent = isImage ? '点箭头会先落一个图片节点，然后让你选图'
+    : isVideo ? '建好节点后，把它连到「提示词 / 首帧」口'
+    : isCode ? '落一个代码动画节点（带示例脚本），在右边改代码'
+    : WF.cm === 'clip' ? '选本地视频 / 图片，按连线顺序剪进成片'
+    : WF.cm === 'output' ? '把镜头和素材接到成片节点，点右上角「导出成片」'
+    : '脚本会被下游视频当作提示词';
+}
+function wfCmCount() {
+  const el = $('#wfCount');
+  if (!el) return;
+  const n = ($('#wfPrompt')?.value || '').length;
+  el.textContent = n + ' / 2000';
+}
+
+function wfCompose() {
+  if (!WF.doc) return;
+  const kind = WF.cm;
+  const text = ($('#wfPrompt')?.value || '').trim();
+  const sel = WF.sel ? wfNodeOf(WF.sel) : null;
+
+  if (kind === 'image') {
+    const ip = wfComposePos(sel, false);
+    const n = wfAddNode(kind, ip.x, ip.y);
+    wfRenderAll(); wfSelect(n.id); wfTouch();
+    $('#wfPrompt').value = ''; wfCmCount();
+    wfPickImage(n.id);
+    return;
+  }
+  if (kind === 'clip') {
+    const cp = wfComposePos(sel, !!sel && sel.type === 'output');
+    wfSnap();
+    const n = wfAddNode(kind, cp.x, cp.y, { duration: 3 });
+    if (sel && sel.type === 'output') wfConnect(n.id, sel.id, 'video');
+    wfRenderAll(); wfSelect(n.id); wfTouch();
+    $('#wfPrompt').value = ''; wfCmCount();
+    wfPickMedia(n.id);
+    return;
+  }
+  if (kind === 'code') {
+    // 代码动画：落一个带示例的节点，脚本在右边属性面板里改
+    const cp = wfComposePos(sel, !!sel && sel.type === 'output');
+    wfSnap();
+    const n = wfAddNode(kind, cp.x, cp.y, {
+      code: WF_CODE_TPL, duration: Number($('#wfDur')?.value || 5),
+      ratio: $('#wfRatio')?.value || '16:9',
+    });
+    if (sel && sel.type === 'output') wfConnect(n.id, sel.id, 'video');
+    wfRenderAll(); wfSelect(n.id); wfTouch();
+    $('#wfPrompt').value = ''; wfCmCount();
+    toast('已加一个代码动画节点：右边改脚本，改完点「▶ 生成片段」');
+    return;
+  }
+  if (!text && kind !== 'output') { toast(kind === 'text' ? '先写一句脚本' : '先写一句提示词'); return; }
+
+  const feeds = !!sel && (kind === 'text' || kind === 'image') && sel.type === 'video';
+  const pos = wfComposePos(sel, feeds);
+  wfSnap();
+  const extra = {
+    text: kind === 'text' ? text : '',
+    prompt: kind === 'video' ? text : '',
+    ratio: $('#wfRatio')?.value || '16:9',
+    duration: Number($('#wfDur')?.value || 5),
+    model: ($('#wfModel')?.value || '').trim(),
+  };
+  const n = wfAddNode(kind, pos.x, pos.y, extra);
+
+  if (sel) {
+    if (kind === 'text' && sel.type === 'video') wfConnect(n.id, sel.id, 'text');
+    else if (kind === 'image' && sel.type === 'video') wfConnect(n.id, sel.id, 'first');
+    else if (kind === 'video' && sel.type === 'output') wfConnect(n.id, sel.id, 'video');
+    else if (kind === 'video' && sel.type === 'image') wfConnect(sel.id, n.id, 'first');
+    else if (kind === 'video' && sel.type === 'text') wfConnect(sel.id, n.id, 'text');
+    else if (kind === 'output' && sel.type === 'video') wfConnect(sel.id, n.id, 'video');
+  }
+
+  wfRenderAll(); wfSelect(n.id); wfTouch();
+  $('#wfPrompt').value = ''; wfCmCount();
+  toast('已加到画布：' + wfNodeTitle(n));
+}
+
+function wfComposePos(sel, feeds) {
+  const c = wfViewCenter();
+  let x = c.x - WF_NW / 2, y = c.y - 120;
+  if (sel) {
+    x = feeds ? sel.x - WF_NW - 70 : sel.x + WF_NW + 70;
+    y = sel.y;
+  }
+  let guard = 0;
+  while ((WF.doc.nodes || []).some(n => Math.abs(n.x - x) < 60 && Math.abs(n.y - y) < 70) && guard++ < 12) y += 210;
+  return { x, y };
+}
+
+/* ---------- 选素材 / 选图 ---------- */
+function wfPickMedia(id) {
+  // 走外壳的原生选文件，只把路径交给内核：
+  // 视频素材动辄几百 MB，转 base64 过 JSON 会卡死界面。
+  const nid = id || WF.sel;
+  if (!nid || !WF.doc) return;
+  if (bridge.kind === 'none') { wfPickMediaFallback(nid); return; }
+  host({ id: ++seq, cmd: 'wfPickMedia', sid: WF.sid, wid: WF.doc.id, node: nid });
+}
+
+/* 浏览器里预览界面时没有外壳，退回到 input[type=file] */
+function wfPickMediaFallback(id) {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = 'video/*,image/*';
+  inp.onchange = () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    WF.pendingImg = id || WF.sel;
+    const r = new FileReader();
+    r.onload = () => call('workflowUploadImage', { name: f.name, data: r.result });
+    r.readAsDataURL(f);
+  };
+  inp.click();
+}
+
+function wfPickImage(id) {
+  const inp = document.createElement('input');
+  inp.type = 'file';
+  inp.accept = 'image/*';
+  inp.onchange = () => {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    WF.pendingImg = id || WF.sel;
+    const r = new FileReader();
+    r.onload = () => call('workflowUploadImage', { name: f.name, data: r.result });
+    r.readAsDataURL(f);
+  };
+  inp.click();
+}
+
+/* ---------- 事件回执 ---------- */
+function wfOnList(m) {
+  if (!WF.open) return;
+  if (m.conv != null && m.conv !== WF.sid) return;
+  WF.list = m.items || [];
+  wfRenderList();
+  // 画布还是空的、但这个会话已经有工作流（很可能是 AI 在后台摆的）→ 直接打开最近一份
+  if (!WF.autoOpened && !(WF.doc && (WF.doc.nodes || []).length) && WF.list.length) {
+    WF.autoOpened = true;
+    call('workflowGet', { sid: WF.sid, wid: WF.list[0].id });
+  }
+}
+
+function wfOnDoc(m) {
+  if (!WF.open || !m.doc) return;
+  if (m.conv != null && m.conv !== WF.sid) return;
+  WF.doc = m.doc;
+  WF.doc.nodes = WF.doc.nodes || [];
+  WF.doc.edges = WF.doc.edges || [];
+  WF.sel = null; WF.selEdge = ''; WF.node = {}; WF.outputs = []; WF.hist = [];
+  WF.rendered = false; WF.exporting = false; WF.shown = {};
+  WF.autoOpened = true;
+  const nm = $('#wfName'); if (nm) nm.value = WF.doc.name || '';
+  wfRenderAll();
+  wfFit();
+  wfStat((WF.doc.nodes || []).length ? '预览 · 导出时合成' : '', '');
+}
+
+function wfOnSaved(m) {
+  if (!WF.open || !m.doc) return;
+  if (WF.doc && m.doc.id === WF.doc.id) {
+    WF.doc.name = m.doc.name;
+    WF.doc.updated = m.doc.updated;
+  }
+  wfRenderList();
+}
+
+function wfOnNode(m) {
+  if (!WF.open || !WF.doc || m.wf !== WF.doc.id) return;
+  WF.node[m.node] = { state: m.state, text: m.text || '', ms: m.ms || 0, video: m.video || '', image: m.image || '' };
+  wfRenderNodes();
+  wfPlaceActions();
+  if (WF.sel === m.node) wfRenderInsp();
+}
+
+function wfOnRun(m) {
+  if (!WF.doc || m.wf !== WF.doc.id) return;
+  if (m.state === 'start') {
+    WF.running = true;
+    wfStat('正在生成片段…', 'hot');
+  } else if (m.state === 'done') {
+    WF.running = false;
+    if (!m.only) {
+      WF.outputs = m.videos || [];
+      wfStat('片段就绪 · ' + (m.text || '') + '（点右上角「导出成片」合成）', '');
+      toast('片段生成完成：' + (m.text || ''));
+    } else {
+      // 用户主动重跑单个镜头：只让这个节点显示视频，其余仍是预览态
+      if (m.only) WF.shown[m.only] = true;
+      wfStat('已重跑这个节点', '');
+    }
+  } else if (m.state === 'err') {
+    WF.running = false;
+    wfStat('失败：' + (m.text || ''), 'err');
+    toast('生成失败：' + (m.text || ''), 'error');
+  } else if (m.state === 'stop') {
+    WF.running = false;
+    wfStat('已停止', '');
+  }
+  wfButtons(); wfRenderNodes(); wfPlaceActions();
+  if (WF.sel) wfRenderInsp();
+}
+
+function wfOnExport(m) {
+  if (!WF.doc || m.wf !== WF.doc.id) return;
+  WF.exporting = false;
+  if (!m.ok) {
+    wfStat('导出失败：' + (m.text || ''), 'err');
+    toast(m.text || '导出失败', 'error');
+    wfButtons();
+    return;
+  }
+  // 导出完成：画布从预览态切到成片
+  WF.rendered = true;
+  WF.dir = m.dir || '';
+  const bar = $('#wfExportBar');
+  if (bar) {
+    bar.classList.remove('hidden');
+    const title = $('#wfExportTitle'), p = $('#wfExportPath');
+    if (title) title.textContent = '已导出';
+    if (p) p.textContent = (m.text ? m.text + ' · ' : '') + (m.files || []).join('、');
+  }
+  wfStat('已导出 · 画布已切到成片', '');
+  wfRenderNodes(); wfButtons();
+  toast('成片已导出：' + (m.files || []).join('、'));
+}
+
+function wfOnUpload(m) {
+  const n = WF.pendingImg ? wfNodeOf(WF.pendingImg) : null;
+  WF.pendingImg = null;
+  if (!n) return;
+  n.path = m.path || '';
+  n.url = m.url || '';
+  wfRenderNodes(); wfRenderInsp(); wfTouch();
+}
+
+/* 原生选完素材：只补这一个节点，不重推整份文档（否则画布会重新取景、选中状态丢失） */
+function wfOnMedia(m) {
+  if (!WF.open || !WF.doc || m.wf !== WF.doc.id) return;
+  const n = wfNodeOf(m.node);
+  if (!n) return;
+  n.path = m.path || '';
+  n.url = m.url || '';
+  if (m.duration) n.duration = m.duration;
+  WF.rendered = false;          // 素材换了，上一次的成片作废
+  wfRenderNodes(); wfPlaceActions();
+  if (WF.sel === n.id) wfRenderInsp();
+  wfTouch();
+}
+
+/* 运行时包状态：设置页里那块，也供工作流导出失败时判断该提示什么 */
+function renderRuntime(info) {
+  S.runtime = info || null;
+  const box = $('#rtPackBox');
+  if (!box) return;
+  if (!info) { box.innerHTML = '<div class="extinfo"><b>检查失败</b></div>'; return; }
+  const comps = info.components || [];
+  let html = '<div class="extinfo"><b>' + (info.found ? '已启用 · ' + esc(info.summary) : '未安装') + '</b>' +
+    '<span>' + esc(info.dir || '把运行时包解压到 data\\runtime，或点下面「选择运行时包目录」') + '</span>' +
+    (info.version ? '<em>包版本 ' + esc(info.version) + '</em>' : '') + '</div>';
+  html += '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' +
+    comps.map(c => '<span style="font-size:12px;padding:3px 9px;border-radius:999px;background:' +
+      (c.ok ? 'rgba(52,199,89,.12)' : 'rgba(142,142,147,.12)') + ';color:' + (c.ok ? '#248A3D' : '#8E8E93') + '">' +
+      esc(c.name) + (c.ok ? ' ' + esc(c.version || '') : ' 缺') + '</span>').join('') + '</div>';
+  box.innerHTML = html;
+}
+
+/* ---------- 绑定（只做一次） ---------- */
+function wfInit() {
+  const layer = $('#wfLayer');
+  if (!layer || layer.dataset.ready === '1') return;
+  layer.dataset.ready = '1';
+
+  $('#btnWorkflow')?.addEventListener('click', wfOpen);
+  $('#dpWorkflow')?.addEventListener('click', wfOpen);
+  // PPT 画布：入口在「设计稿」面板和设计模式下的工具栏，实现在 ppt.js
+  $('#dpPpt')?.addEventListener('click', () => window.openPpt && window.openPpt());
+  $('#btnPpt')?.addEventListener('click', () => window.openPpt && window.openPpt());
+  $('#wfClose')?.addEventListener('click', wfClose);
+  $('#wfSave')?.addEventListener('click', () => wfSave(false));
+  $('#wfRun')?.addEventListener('click', wfRun);
+  $('#wfStop')?.addEventListener('click', () => call('workflowStop'));
+  $('#wfNew')?.addEventListener('click', wfNewDoc);
+  $('#wfUndo')?.addEventListener('click', wfUndo);
+  $('#wfListBtn')?.addEventListener('click', () => $('#wfList')?.classList.toggle('hidden'));
+  $('#wfBack')?.addEventListener('click', () => $('#wfList')?.classList.toggle('hidden'));
+  $('#wfExport')?.addEventListener('click', () => {
+    if (!WF.doc) return;
+    if (!(WF.doc.nodes || []).length) { toast('画布是空的：先摆几个节点'); return; }
+    if (WF.running || WF.exporting) { toast('正在生成片段，等它完成'); return; }
+    WF.exporting = true;
+    wfStat('正在合成…', 'hot');
+    wfButtons();
+    call('workflowExport', { sid: WF.sid, wid: WF.doc.id });
+  });
+  $('#wfZoomIn')?.addEventListener('click', () => {
+    const r = $('#wfCanvas').getBoundingClientRect();
+    wfZoomAt(r.left + r.width / 2, r.top + r.height / 2, 1.15);
+  });
+  $('#wfZoomOut')?.addEventListener('click', () => {
+    const r = $('#wfCanvas').getBoundingClientRect();
+    wfZoomAt(r.left + r.width / 2, r.top + r.height / 2, 1 / 1.15);
+  });
+  $('#wfZoomVal')?.addEventListener('click', () => {
+    const r = $('#wfCanvas').getBoundingClientRect();
+    wfZoomAt(r.left + r.width / 2, r.top + r.height / 2, 1 / WF.view.z);
+  });
+  $('#wfFit')?.addEventListener('click', wfFit);
+  $('#wfExportX')?.addEventListener('click', () => $('#wfExportBar')?.classList.add('hidden'));
+  $('#wfOpenDir')?.addEventListener('click', () => { if (WF.dir) call('openPath', { path: WF.dir }); });
+  $('#wfName')?.addEventListener('input', () => { if (WF.doc) { WF.doc.name = $('#wfName').value; wfTouch(); } });
+  $('#wfViewerX')?.addEventListener('click', wfCloseViewer);
+  $('#wfViewer')?.addEventListener('click', e => { if (e.target.id === 'wfViewer') wfCloseViewer(); });
+
+  // 左工具轨：拖到画布生成节点，点一下加在视野中央
+  const lib = $('#wfLibList');
+  if (lib) {
+    lib.innerHTML = Object.keys(WF_TYPES).map(k => {
+      const t = WF_TYPES[k];
+      return '<button class="wf-rail-btn" data-t="' + k + '">' + WF_ICONS[k] +
+        '<i class="dot" style="background:' + t.color + '"></i>' +
+        '<span class="wf-tt">' + t.n + '</span></button>';
+    }).join('');
+    lib.addEventListener('pointerdown', e => {
+      const it = e.target.closest('.wf-rail-btn');
+      if (!it || e.button !== 0) return;
+      e.preventDefault();
+      const type = it.dataset.t;
+      const sx = e.clientX, sy = e.clientY;
+      let ghost = null;
+      const move = ev => {
+        if (!ghost && Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5) {
+          ghost = document.createElement('div');
+          ghost.className = 'wf-rail-btn';
+          ghost.style.cssText = 'position:fixed;z-index:99;pointer-events:none;opacity:.9;' +
+            'background:#fff;border:1px solid rgba(0,0,0,.14);border-radius:10px;' +
+            'box-shadow:0 10px 24px rgba(0,0,0,.18);transform:translate(-50%,-50%)';
+          ghost.innerHTML = WF_ICONS[type];
+          document.body.appendChild(ghost);
+        }
+        if (ghost) { ghost.style.left = ev.clientX + 'px'; ghost.style.top = ev.clientY + 'px'; }
+      };
+      const up = ev => {
+        document.removeEventListener('pointermove', move);
+        document.removeEventListener('pointerup', up);
+        if (ghost) ghost.remove();
+        const cv = $('#wfCanvas');
+        const r = cv.getBoundingClientRect();
+        const inside = ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom;
+        if (inside) {
+          wfSnap();
+          const w = wfToWorld(ev.clientX, ev.clientY);
+          const n = wfAddNode(type, w.x - WF_NW / 2, w.y - 30);
+          wfRenderAll(); wfSelect(n.id); wfTouch();
+          if (type === 'clip') wfPickMedia(n.id);
+        } else if (!ghost) {
+          const c = wfViewCenter();
+          wfSnap();
+          const n = wfAddNode(type, c.x - WF_NW / 2, c.y - 130);
+          wfRenderAll(); wfSelect(n.id); wfTouch();
+          if (type === 'clip') wfPickMedia(n.id);
+        }
+      };
+      document.addEventListener('pointermove', move);
+      document.addEventListener('pointerup', up);
+    });
+  }
+
+  const canvas = $('#wfCanvas');
+  if (canvas) {
+    canvas.addEventListener('pointerdown', e => {
+      if (e.target.closest('.wf-actions,.wf-nav,.wf-composer,.wf-drawer,.wf-insp,.wf-export,.wf-viewer')) return;
+      const edgeHit = e.target.closest('.wf-edge-hit');
+      if (edgeHit) {
+        WF.selEdge = edgeHit.dataset.e;
+        wfSelect(null);
+        WF.selEdge = edgeHit.dataset.e;
+        wfRenderEdges();
+        return;
+      }
+      const out = e.target.closest('.wf-port.out');
+      if (out) {
+        e.preventDefault();
+        WF.link = { from: out.closest('.wf-node').dataset.id };
+        wfDrawTemp(e.clientX, e.clientY);
+        return;
+      }
+      const nodeEl = e.target.closest('.wf-node');
+      if (nodeEl) {
+        if (e.target.closest('.wf-port')) return;
+        wfSelect(nodeEl.dataset.id);
+        const n = wfNodeOf(nodeEl.dataset.id);
+        if (n) {
+          const snap = JSON.stringify({ nodes: WF.doc.nodes, edges: WF.doc.edges });
+          WF.drag = { id: n.id, sx: e.clientX, sy: e.clientY, nx: n.x, ny: n.y, moved: false, snap };
+          nodeEl.classList.add('dragging');
+        }
+        return;
+      }
+      if (e.button === 1 || WF.space) {
+        WF.pan = { sx: e.clientX, sy: e.clientY, vx: WF.view.x, vy: WF.view.y };
+        canvas.classList.add('panning');
+        return;
+      }
+      if (e.button !== 0) return;
+      wfSelect(null);
+      WF.pan = { sx: e.clientX, sy: e.clientY, vx: WF.view.x, vy: WF.view.y };
+      canvas.classList.add('panning');
+    });
+
+    canvas.addEventListener('wheel', e => {
+      e.preventDefault();
+      if (e.ctrlKey || e.metaKey) wfZoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.1 : 1 / 1.1);
+      else { WF.view.x -= e.deltaX; WF.view.y -= e.deltaY; wfApplyView(); }
+    }, { passive: false });
+  }
+
+  // 操作带
+  $('#wfActions')?.addEventListener('click', e => {
+    const b = e.target.closest('.wf-act');
+    if (b && !b.classList.contains('off')) wfDoAct(b.dataset.act);
+  });
+
+  // 创作面板
+  document.querySelectorAll('.wf-cm-tab').forEach(b =>
+    b.addEventListener('click', () => wfCmSet(b.dataset.cm)));
+  $('#wfPrompt')?.addEventListener('input', wfCmCount);
+  $('#wfPrompt')?.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); wfCompose(); }
+  });
+  $('#wfGen')?.addEventListener('click', wfCompose);
+
+  // 双击连线删除
+  $('#wfEdges')?.addEventListener('dblclick', e => {
+    const hit = e.target.closest('.wf-edge-hit');
+    if (hit) wfDelEdge(hit.dataset.e);
+  });
+
+  // 工作流列表
+  $('#wfList')?.addEventListener('click', e => {
+    const it = e.target.closest('[data-wid]');
+    if (!it) return;
+    $('#wfList')?.classList.add('hidden');
+    call('workflowGet', { sid: WF.sid, wid: it.dataset.wid });
+  });
+
+  // 属性面板：输入即改（不重建面板本身，避免输入框失焦）
+  const insp = $('#wfInsp');
+  if (insp) {
+    insp.addEventListener('input', e => {
+      const f = e.target.dataset.f;
+      if (!f) return;
+      const n = WF.sel ? wfNodeOf(WF.sel) : null;
+      if (!n) return;
+      n[f] = e.target.type === 'number' ? Number(e.target.value) : e.target.value;
+      wfRenderNodes(); wfPlaceActions();
+    });
+    insp.addEventListener('click', e => {
+      if (e.target.closest('[data-x]')) { wfSelect(null); return; }
+      if (e.target.closest('[data-clear-media]')) {
+        e.preventDefault();
+        const n0 = WF.sel ? wfNodeOf(WF.sel) : null;
+        if (n0) { n0.path = ''; n0.url = ''; wfRenderNodes(); wfRenderInsp(); wfTouch(); }
+        return;
+      }
+      if (e.target.closest('#wfPickImg')) { wfPickImage(WF.sel); return; }
+      if (e.target.closest('#wfPickMedia')) { wfPickMedia(WF.sel); return; }
+      if (e.target.closest('#wfDelNode')) { wfDelNode(WF.sel); return; }
+      if (e.target.closest('#wfRunNode')) { wfRunNode(WF.sel ? wfNodeOf(WF.sel) : null); return; }
+      const pick = e.target.closest('[data-pick]');
+      if (pick) {
+        const d = (S.designs || []).find(x => x.id === pick.dataset.pick);
+        const n = WF.sel ? wfNodeOf(WF.sel) : null;
+        if (d && n) { n.path = d.path || ''; n.url = d.png || ''; wfRenderNodes(); wfRenderInsp(); wfTouch(); }
+      }
+    });
+  }
+
+  window.addEventListener('resize', wfPlaceActions);
+}
+
+/* 拖拽 / 连线 / 平移的全局跟手事件 */
+document.addEventListener('pointermove', e => {
+  if (WF.drag) {
+    const d = WF.drag, n = wfNodeOf(d.id);
+    if (!n) { WF.drag = null; return; }
+    const dx = (e.clientX - d.sx) / WF.view.z, dy = (e.clientY - d.sy) / WF.view.z;
+    if (!d.moved && Math.hypot(dx, dy) > 2) d.moved = true;
+    n.x = Math.round(d.nx + dx);
+    n.y = Math.round(d.ny + dy);
+    const el = wfNodeEl(n.id);
+    if (el) { el.style.left = n.x + 'px'; el.style.top = n.y + 'px'; }
+    wfRenderEdges();
+    wfPlaceActions();
+    return;
+  }
+  if (WF.link) {
+    wfDrawTemp(e.clientX, e.clientY);
+    const t = document.elementFromPoint(e.clientX, e.clientY);
+    document.querySelectorAll('.wf-port.hot').forEach(p => p.classList.remove('hot'));
+    const pin = t && t.closest ? t.closest('.wf-port.in') : null;
+    if (pin) pin.classList.add('hot');
+    return;
+  }
+  if (WF.pan) {
+    WF.view.x = WF.pan.vx + (e.clientX - WF.pan.sx);
+    WF.view.y = WF.pan.vy + (e.clientY - WF.pan.sy);
+    wfApplyView();
+  }
+});
+
+document.addEventListener('pointerup', e => {
+  if (WF.link) {
+    const t = document.elementFromPoint(e.clientX, e.clientY);
+    const pin = t && t.closest ? t.closest('.wf-port.in') : null;
+    const from = WF.link.from;
+    WF.link = null;
+    if (pin) {
+      const toEl = pin.closest('.wf-node');
+      if (toEl) {
+        wfSnap();
+        if (wfConnect(from, toEl.dataset.id, pin.dataset.port)) { wfRenderAll(); wfTouch(); }
+        else WF.hist.pop();
+      }
+    }
+    document.querySelectorAll('.wf-port.hot').forEach(p => p.classList.remove('hot'));
+    wfRenderEdges();
+  }
+  if (WF.drag) {
+    const d = WF.drag;
+    document.querySelectorAll('.wf-node.dragging').forEach(el => el.classList.remove('dragging'));
+    if (d.moved) { wfPushSnap(d.snap); wfTouch(); }
+    WF.drag = null;
+  }
+  if (WF.pan) { WF.pan = null; $('#wfCanvas')?.classList.remove('panning'); }
+});
+
+document.addEventListener('keydown', e => {
+  if (!WF.open) return;
+  const tag = (e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  if (e.code === 'Space' && !WF.space) { WF.space = true; $('#wfCanvas')?.classList.add('space'); }
+  if (e.key === 'Delete' || e.key === 'Backspace') {
+    if (WF.sel) { e.preventDefault(); wfDelNode(WF.sel); }
+    else if (WF.selEdge) { e.preventDefault(); wfDelEdge(WF.selEdge); }
+  } else if (e.key === 'Escape') {
+    if (!$('#wfViewer')?.classList.contains('hidden')) { wfCloseViewer(); return; }
+    if (!$('#wfList')?.classList.contains('hidden')) { $('#wfList')?.classList.add('hidden'); return; }
+    if (WF.sel) { wfSelect(null); return; }
+    wfClose();
+  } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+    e.preventDefault(); wfUndo();
+  }
+});
+
+document.addEventListener('keyup', e => {
+  if (e.code === 'Space') { WF.space = false; $('#wfCanvas')?.classList.remove('space'); }
+});
+
 wire();
+wfInit();     // 视频工作流画布的绑定（浮层默认隐藏，绑定本身无副作用）
 call('hybridList');   // 顶栏「登录 / 账号」要先知道当前有没有登录
 paintLoginBtn();
 requestCtx();   // 首屏就把上下文用量环填上，别等第一次状态推送

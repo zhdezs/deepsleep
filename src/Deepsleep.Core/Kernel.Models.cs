@@ -133,7 +133,7 @@ public sealed partial class Kernel
                              PlatformLabelFor(_config.ApiUrl));
                 _config.Save();
                 _engine.ApplyConfig(EffectiveCfg);
-                _agent.ApplyConfig(RouterCfg);
+                _agent.ApplyConfig(EffectiveCfg);
                 _clusterAgent.ApplyConfig(EffectiveCfg);
             }
         }
@@ -229,6 +229,13 @@ public sealed partial class Kernel
             return;
         }
 
+        // DeepSeek 官方账号不走「换 API Key」那套：是两步式账号授权，token 交给 DeepSeekAccount 保管。
+        if (provider.Kind == "dsh")
+        {
+            await BindDeepSeekAsync(provider).ConfigureAwait(false);
+            return;
+        }
+
         Toast("已打开授权页 —— 登录并点「同意」，回来会自动填好 Key。", "info");
         Emit(new { ev = "oauthBind", phase = "waiting", provider = provider.Name });
 
@@ -246,7 +253,7 @@ public sealed partial class Kernel
             _config.ApiModel = "";
             _config.Save();
             _engine.ApplyConfig(EffectiveCfg);
-            _agent.ApplyConfig(RouterCfg);
+            _agent.ApplyConfig(EffectiveCfg);
             _clusterAgent.ApplyConfig(EffectiveCfg);
 
             Emit(new

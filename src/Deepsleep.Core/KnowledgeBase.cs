@@ -159,11 +159,16 @@ public static class KnowledgeBase
         if (t.Length > 0) set.Add(t);
         foreach (var w in Regex.Split(t, @"[\s,，、;；:：/\\.。?？!！()（）\[\]""']+"))
             if (w.Length > 0) set.Add(w);
-        // 中文没有空格，补 2~3 字滑窗，让「扩展格式」也能命中「扩展」「格式」
-        string compact = Regex.Replace(t, @"[\s\p{P}]+", "");
-        for (int n = 2; n <= 3; n++)
-            for (int i = 0; i + n <= compact.Length; i++)
-                set.Add(compact.Substring(i, n));
+        // 中文没有空格，补 2~3 字滑窗，让「扩展格式」也能命中「扩展」「格式」。
+        // 只对中文段做：英文按词匹配就够了，拆成 2 字会产生大量噪音
+        // （"deepsleep.dll" 拆出 de/ee/ep… 会把随便哪篇提到 deepsleep 的章节顶到第一）。
+        foreach (Match m in Regex.Matches(t, @"[\u4e00-\u9fff]+"))
+        {
+            string seg = m.Value;
+            for (int n = 2; n <= 3; n++)
+                for (int i = 0; i + n <= seg.Length; i++)
+                    set.Add(seg.Substring(i, n));
+        }
         return set;
     }
 

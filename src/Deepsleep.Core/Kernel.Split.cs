@@ -74,7 +74,7 @@ public sealed partial class Kernel
             path = decision.Path == RoutePath.Slow ? "slow" : "fast",
             confidence = decision.Confidence,
             reasons = decision.Reasons,
-            routerModel = RouterCfg.ApiModel,
+            routerModel = EffectiveCfg.ApiModel,
             workerModel = WorkerCfg.ApiModel,
             workers = tasks.Select((t, i) => (object)new
             {
@@ -188,7 +188,7 @@ public sealed partial class Kernel
             ev = "routerDone",
             routerSid,
             path = decision.Path == RoutePath.Slow ? "slow" : "fast",
-            routerModel = RouterCfg.ApiModel,
+            routerModel = EffectiveCfg.ApiModel,
             workers = tasks.Select((t, i) => (object)new
             {
                 sid = workerSids[i], role = t.Role, model = workerModels[i],

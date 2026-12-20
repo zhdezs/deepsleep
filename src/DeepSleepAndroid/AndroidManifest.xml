@@ -3,6 +3,8 @@
   <!-- 内核与 WebView 都走本机回环，但联网能力（模型 API、账号同步）需要 INTERNET -->
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <!-- OTA：下载完整 APK 后要交给系统安装器（PackageInstaller 会话）覆盖安装自己 -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
   <!-- allowBackup=false：data 目录里有 API Key 密文和本机解密密钥，
        备份到云端等于把两者一起打包送出去，宁可让用户重填。 -->

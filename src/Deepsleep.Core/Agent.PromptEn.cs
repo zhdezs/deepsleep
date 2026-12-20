@@ -171,6 +171,9 @@ public sealed partial class Agent
             : RunMode switch
             {
                 "chat" => _chatToolMode ? ChatToolSystemPromptEn : ChatSystemPromptEn,
+                "plan" => SystemPromptEn + "\n\nYou are in plan mode: read-only. Read files, search, fetch pages and query the knowledge base as much as you need, " +
+                          "but do NOT write, edit, delete, run commands or publish anything — those tools are hard-blocked. Investigate, then lay out a concrete plan " +
+                          "(what changes, in which files, how it is verified) and wait for the user to switch to work/boom before executing.",
                 "boom" => SystemPromptEn + "\n\nYou are in boom mode: you may run any command and touch any file without asking.",
                 _ => SystemPromptEn + "\n\nYou are in work mode: file reads/writes, opening files, generated artifacts, extensions, scripts and commands\n" +
                      "each require the user's approval by capability class. Once approved, that class stays valid for 1 hour in this session.\n" +

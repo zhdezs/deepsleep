@@ -45,6 +45,13 @@ def current(text):
     return version, build, (c.group(1).strip() if c else ""), parts
 
 
+def version_code(version, build):
+    """安卓 versionCode：4.0.0 + 构建 5 → 4000005。
+    安卓装包只认这个整数，同版本号换构建号时它也必须涨，否则 OTA 会被系统当降级拒掉。"""
+    nums = [int(x) for x in re.findall(r"\d+", version)] + [0, 0, 0]
+    return nums[0] * 1000000 + nums[1] * 10000 + nums[2] * 100 + build
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--set", type=int, default=0, help="直接指定构建号")
@@ -78,6 +85,14 @@ def main():
                   "<FileVersion>%s</FileVersion>" % file_version, text, count=1)
     text = re.sub(r"<DeepSleepCode>[^<]+</DeepSleepCode>",
                   "<DeepSleepCode>%s</DeepSleepCode>" % new_code, text, count=1)
+    # 安卓 versionCode 跟着构建号一起涨：只改版本号不改它，APK 会被系统判成同版本/降级
+    vcode = version_code(new_version, new_build)
+    if re.search(r"<DeepSleepVersionCode>[^<]*</DeepSleepVersionCode>", text):
+        text = re.sub(r"<DeepSleepVersionCode>[^<]*</DeepSleepVersionCode>",
+                      "<DeepSleepVersionCode>%d</DeepSleepVersionCode>" % vcode, text, count=1)
+    else:
+        text = re.sub(r"(<FileVersion>[^<]+</FileVersion>)",
+                      r"\1\n    <DeepSleepVersionCode>%d</DeepSleepVersionCode>" % vcode, text, count=1)
     write(PROPS, text)
 
     build, code, _ = (new_build, new_code, None)

@@ -29,6 +29,12 @@ public static class OAuthFlow
         public string Quota { get; init; } = "";
         /// <summary>平台是否要求 PKCE。有些平台收到 code_challenge 会直接报错，所以做成开关。</summary>
         public bool SendPkce { get; init; } = true;
+
+        /// <summary>
+        /// 授权后拿到什么：<c>key</c> = 一把 API Key（常规平台）；<c>dsh</c> = DeepSeek 账号 token，
+        /// 走两步式 auth_init / auth_exchange，且推理时用 x-dsh-auth-token 而不是 Bearer。
+        /// </summary>
+        public string Kind { get; init; } = "key";
     }
 
     /// <summary>支持一键绑定的平台。加新平台只要这里加一条 —— 但必须先确认它真的开放第三方 OAuth， 否则用户点下去只会看到一个「未授权应用 / invalid client」的错误页。</summary>
@@ -58,6 +64,21 @@ public static class OAuthFlow
                     "适合当作「不用梯子也能到主流模型」的通道。",
             SendPkce = true,
         },
+        // DeepSeek 官方账号：它没有「第三方 OAuth 换 API Key」那套，但账号本身能直接授权给客户端
+        // （deepseek-harness 就是这么做的）。所以这里 Kind=dsh，走 DeepSeekAccount 的两步式流程。
+        new()
+        {
+            Id = "deepseek",
+            Name = "DeepSeek 官方账号（浏览器登录 · 免 API Key）",
+            Kind = "dsh",
+            AuthUrl = "",
+            ExchangeUrl = "",
+            ApiUrl = "https://api.deepseek.com/anthropic/v1/messages",
+            Format = "anthropic",
+            KeyUrl = "https://platform.deepseek.com/usage",
+            Quota = "点「一键绑定」→ 在弹出的窗口里登录 DeepSeek 账号并同意授权。之后推理直接走账号额度" +
+                    "（官网的余额 / 赠送额度），不用去控制台建 API Key。",
+        },
     };
 
     public static Provider? Find(string id)
@@ -70,6 +91,8 @@ public static class OAuthFlow
     /// <summary>跑完整条一键绑定流程，返回换到的 API Key。失败抛异常，调用方把 Message 直接显示给用户。</summary>
     public static async Task<string> RunAsync(Provider p, int timeoutSeconds, CancellationToken ct = default)
     {
+        if (p.Kind == "dsh")
+            throw new InvalidOperationException("这个平台要走账号登录流程（DeepSeekAccount），不是换 Key。");
         int port = FreePort();
         string redirect = $"http://127.0.0.1:{port}/callback/";
 
@@ -112,13 +135,13 @@ public static class OAuthFlow
             try { Platform.OpenWithShell(authUrl, false); } catch { }
         }
 
-        InternalBrowser.Log($"OAuth 开始 · {p.Id} · 应用内窗口={inApp} · 回环监听={loopback != null}");
+        InternalBrowser.Log?.Invoke($"OAuth 开始 · {p.Id} · 应用内窗口={inApp} · 回环监听={loopback != null}");
 
         try
         {
             var cb = await FirstResultAsync(receivers, TimeSpan.FromSeconds(timeoutSeconds), ct)
                               .ConfigureAwait(false);
-            InternalBrowser.Log($"OAuth 收到回调 · code 长度={cb.Code.Length} · state 匹配={cb.State == state}");
+            InternalBrowser.Log?.Invoke($"OAuth 收到回调 · code 长度={cb.Code.Length} · state 匹配={cb.State == state}");
             Validate(cb, state);
             return await ExchangeAsync(p, cb.Code, verifier, ct).ConfigureAwait(false);
         }
@@ -153,7 +176,7 @@ public static class OAuthFlow
                     if (payload != null) tcs.TrySetResult(payload);
                 }
                 catch (OperationCanceledException) { /* 到点了 / 别的路径先拿到，正常收工 */ }
-                catch (Exception ex) { InternalBrowser.Log("OAuth 接收路径异常：" + ex.Message); }
+                catch (Exception ex) { InternalBrowser.Log?.Invoke("OAuth 接收路径异常：" + ex.Message); }
             });
         }
 

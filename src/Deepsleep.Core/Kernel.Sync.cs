@@ -279,6 +279,10 @@ public sealed partial class Kernel
         try
         {
             _config = cfg;
+            // DeepSeekAccount 拿的是 _config 的**引用**，不是拷贝。换了实例却不通知它，
+            // 账号那边下一次「刷新余额 / 登录 / 退登」就会把自己旧的整份配置 Save 回磁盘，
+            // 把刚同步下来的设置悄悄冲掉（用户看到的是「同步了，过一会儿又变回老样子」）。
+            _ds?.Rebind(_config);
             ApplyHybrid();
             EmitSettings();
             EmitHybrid();

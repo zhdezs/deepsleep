@@ -314,8 +314,8 @@ public sealed class GitHubConnector : IDisposable
         return sb.ToString().TrimEnd();
     }
 
-    private static string Short(string s) => (s ?? "").Length <= 200 ? (s ?? "") : s[..200] + "…";
-    private static string Trunc(string s, int n) => (s ?? "").Length <= n ? (s ?? "") : s[..n] + "…";
+    private static string Short(string? s) { string v = s ?? ""; return v.Length <= 200 ? v : v[..200] + "…"; }
+    private static string Trunc(string? s, int n) { string v = s ?? ""; return v.Length <= n ? v : v[..n] + "…"; }
 
     public void Dispose() { }
 }

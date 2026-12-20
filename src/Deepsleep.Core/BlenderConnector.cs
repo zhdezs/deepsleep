@@ -231,7 +231,7 @@ public sealed class BlenderConnector : IDisposable
         }
     }
 
-    private static string Trunc(string s, int n) => (s ?? "").Length <= n ? (s ?? "") : s[..n] + "…";
+    private static string Trunc(string? s, int n) { string v = s ?? ""; return v.Length <= n ? v : v[..n] + "…"; }
 
     public void Dispose() { }
 }

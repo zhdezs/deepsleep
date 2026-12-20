@@ -39,31 +39,45 @@ public sealed partial class Kernel
 
     private Conversation? FindConv(int kind, int sid) => ListOf(kind).FirstOrDefault(c => c.Sid == sid);
 
-    private Conversation CreateConversation(int kind)
+    private Conversation CreateConversation(int kind, string mode = "normal")
     {
+        string m = NormalizeMode(mode);
         var conv = new Conversation
         {
             Kind = kind,
-            Title = $"对话 {_nextConvNo++}",
+            Mode = m,
+            Title = m == "design" ? $"设计 {_nextConvNo++}" : $"对话 {_nextConvNo++}",
             Sid = kind switch { 0 => _nextAgentSid++, 1 => _nextCounterSid++, _ => _nextClusterSid++ },
             Created = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
         };
         switch (kind)
         {
-            case 0: _agent.NewSession(conv.Sid); _agent.SetConvTag("c" + conv.Sid); _agentConvs.Add(conv); break;
+            case 0: _agent.NewSession(conv.Sid); _agent.SetConvTag("c" + conv.Sid); _agent.SetConvMode(conv.Sid, m); _agentConvs.Add(conv); break;
             case 1: _engine.NewSession(conv.Sid); _counterConvs.Add(conv); break;
             default: _clusterAgent.NewSession(conv.Sid); _clusterConvs.Add(conv); break;
         }
         return conv;
     }
 
-    private void NewConversation(int kind)
+    /// <summary>只认 normal / design 两种；其它一律当普通对话。</summary>
+    private static string NormalizeMode(string? mode) =>
+        string.Equals(mode, "design", StringComparison.OrdinalIgnoreCase) ? "design" : "normal";
+
+    private void NewConversation(int kind, string mode = "normal")
     {
-        Conversation conv = CreateConversation(kind);
+        Conversation conv = CreateConversation(kind, mode);
         if (kind == 2) _clusterCur = conv; else _agentCur = conv;
         _tab = kind == 2 ? 1 : 0;
         _lastTime = "";
-        conv.Items.Add(new ChatItem { IsSys = true, Text = "新对话已创建。", TimeStr = Now(), ShowTime = true });
+        conv.Items.Add(new ChatItem
+        {
+            IsSys = true,
+            Text = conv.Mode == "design"
+                ? "设计对话已创建。描述你要的东西，或直接贴一张参考图 —— 我会给出可预览、可继续改的设计稿。"
+                : "新对话已创建。",
+            TimeStr = Now(),
+            ShowTime = true,
+        });
         Emit(new Dictionary<string, object?>
         {
             ["ev"] = "conv",
@@ -83,6 +97,7 @@ public sealed partial class Kernel
         var conv = FindConv(kind, sid);
         if (conv == null) return;
         if (kind == 2) _clusterCur = conv; else _agentCur = conv;
+        if (kind == 0) _agent.SetConvMode(conv.Sid, conv.Mode);
         _tab = kind == 2 ? 1 : 0;
         _lastTime = "";
         Emit(new Dictionary<string, object?>
@@ -96,6 +111,35 @@ public sealed partial class Kernel
             ["status"] = StatusJson(_tab),
             ["agents"] = AgentsJson(_tab),
         });
+    }
+
+    /// <summary>切换会话模式：只改这个会话，不动其它对话；设计稿仍留在原处，切回设计模式就能接着改。</summary>
+    private void SetConversationMode(int sid, string mode)
+    {
+        var conv = _agentConvs.FirstOrDefault(c => c.Sid == sid);
+        if (conv == null) return;
+        string m = NormalizeMode(mode);
+        if (conv.Mode == m) return;
+        conv.Mode = m;
+        _agent.SetConvMode(sid, m);
+        conv.Items.Add(new ChatItem
+        {
+            IsSys = true,
+            Text = m == "design" ? "已切换到多模态设计模式。" : "已切换回普通对话模式。",
+            TimeStr = Now(),
+            ShowTime = true,
+        });
+        Emit(new Dictionary<string, object?>
+        {
+            ["ev"] = "conv",
+            ["tab"] = _tab,
+            ["convs"] = ConvListJson(_tab),
+            ["conv"] = ConvJson(conv),
+            ["items"] = conv.Items.Select(ItemJson).ToList(),
+            ["status"] = StatusJson(_tab),
+            ["todo"] = TodoPayload(sid),
+        });
+        ScheduleSave();
     }
 
     private void SearchConversations(int kind, string q)
@@ -123,6 +167,51 @@ public sealed partial class Kernel
         conv.IsPinned = pinned;
         Emit(new { ev = "convs", tab = _tab, convs = ConvListJson(_tab) });
         ScheduleSave();
+    }
+
+    /// <summary>归档/取消归档：整个会话收进「设置 → 归档」，与单条消息删除是两回事。</summary>
+    private void ArchiveConversation(int sid, bool archived)
+    {
+        var list = _agentConvs.Any(c => c.Sid == sid) ? _agentConvs
+                 : _clusterConvs.Any(c => c.Sid == sid) ? _clusterConvs : _counterConvs;
+        var conv = list.FirstOrDefault(c => c.Sid == sid);
+        if (conv == null) return;
+        conv.IsArchived = archived;
+        // 归档的是当前打开的会话 → 切到另一个还看得见的；全都归档了就新建一个空会话
+        if (archived && (ReferenceEquals(conv, _agentCur) || ReferenceEquals(conv, _clusterCur)))
+        {
+            var visible = list.FirstOrDefault(c => !c.IsArchived);
+            if (visible == null)
+            {
+                CreateConversation(list == _clusterConvs ? 2 : list == _counterConvs ? 1 : 0);
+                visible = list.FirstOrDefault(c => !c.IsArchived);
+            }
+            if (list == _clusterConvs) _clusterCur = visible ?? conv;
+            else if (list == _agentConvs) _agentCur = visible ?? conv;
+            _tab = list == _clusterConvs ? 1 : 0;
+            var shown = _tab == 1 ? _clusterCur : _agentCur;
+            Emit(new Dictionary<string, object?>
+            {
+                ["ev"] = "conv", ["tab"] = _tab, ["convs"] = ConvListJson(_tab),
+                ["conv"] = ConvJson(shown), ["items"] = shown.Items.Select(ItemJson).ToList(),
+                ["status"] = StatusJson(_tab), ["agents"] = AgentsJson(_tab),
+            });
+        }
+        Emit(new { ev = "archive", sid, archived, title = conv.Title });
+        Emit(new { ev = "convs", tab = _tab, convs = ConvListJson(_tab) });
+        EmitArchiveList();
+        ScheduleSave();
+    }
+
+    /// <summary>把已归档的会话列表推给设置页。</summary>
+    private void EmitArchiveList()
+    {
+        var all = _agentConvs.Concat(_counterConvs).Concat(_clusterConvs)
+            .Where(c => c.IsArchived)
+            .Select(c => new { sid = c.Sid, kind = c.Kind, title = c.Title, created = c.Created, count = c.Items.Count })
+            .OrderByDescending(c => c.created)
+            .ToList();
+        Emit(new { ev = "archiveList", list = all });
     }
 
     private void MoveConversation(int sid, int dir)
@@ -176,6 +265,7 @@ public sealed partial class Kernel
         _agent.ResetSession(conv.Sid);
         conv.Items.Clear();
         _streamItems.Remove(conv.Sid);
+        _deltaEmitAt.Remove(conv.Sid);
         _agentThinking.Remove(conv.Sid);
         _agentThoughts.Remove(conv.Sid);
         _agentWorking.Remove(conv.Sid);
@@ -242,14 +332,16 @@ public sealed partial class Kernel
         var conv = new Conversation
         {
             Kind = kind,
+            Mode = NormalizeMode(dto.Mode),
             Title = string.IsNullOrWhiteSpace(dto.Title) ? $"对话 {_nextConvNo++}" : dto.Title,
             Sid = dto.Sid,
             Created = dto.Created,
             AutoApprove = false,
             CapabilityGrants = dto.CapabilityGrants ?? new(),
             IsPinned = dto.IsPinned,
+            IsArchived = dto.IsArchived,
         };
-        if (kind == 0) { _agent.NewSession(conv.Sid); _agent.SetConvTag("c" + conv.Sid); }
+        if (kind == 0) { _agent.NewSession(conv.Sid); _agent.SetConvTag("c" + conv.Sid); _agent.SetConvMode(conv.Sid, conv.Mode); }
         else if (kind == 1) _engine.NewSession(conv.Sid);
         else _clusterAgent.NewSession(conv.Sid);
         foreach (var m in dto.Messages)
@@ -296,6 +388,9 @@ public sealed partial class Kernel
                     item.Meta = "工具";
                 }
             }
+            // 重开会话后，写入卡上的「撤销这次写入」照样能用：检查点号从存下来的结果正文里捞
+            if (item.ToolName == Agent.ToolWriteFile)
+                item.CheckpointSeq = ParseCheckpointSeq(item.Text);
             conv.Items.Add(item);
         }
         return conv;
@@ -325,10 +420,12 @@ public sealed partial class Kernel
     {
         Title = c.Title,
         Sid = c.Sid,
+        Mode = c.Mode,
         Created = c.Created,
         AutoApprove = false,
         CapabilityGrants = new(c.CapabilityGrants),
         IsPinned = c.IsPinned,
+        IsArchived = c.IsArchived,
         Messages = c.Items.Select(m => new ChatMessageDto
         {
             Text = m.Text,
@@ -618,6 +715,7 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         _config.ApiModel = Str("apiModel", _config.ApiModel);
         _config.ApiKey = GetStr(a, "apiKey") ?? _config.ApiKey;
         _config.ApiFormat = Str("apiFormat", _config.ApiFormat);
+        _config.ExtraBody = Str("extraBody", _config.ExtraBody);
         _config.OllamaModel = Str("ollamaModel", _config.OllamaModel);
         _config.OllamaModelStrong = Str("ollamaModelStrong", _config.OllamaModelStrong);
         _config.OllamaUrl = Str("ollamaUrl", _config.OllamaUrl);
@@ -638,17 +736,8 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
             _config.RouterAuto = ra2.GetBoolean();
         if (a.TryGetProperty("watchdogMinutes", out var wd2) && wd2.ValueKind == JsonValueKind.Number && wd2.TryGetInt32(out int wdv2))
             _config.WatchdogMinutes = Math.Clamp(wdv2, 0, 240);
-        // Router / Worker 的独立模型绑定：前端传嵌套对象，缺字段就保留原值
-        if (a.TryGetProperty("router", out var rb))
-        {
-            var nb = AppConfig.ReadBinding(rb);
-            if (nb != null)
-            {
-                // 前端没传 Key（留空 = 不改）时沿用已存的那把，别每保存一次就抹掉
-                if (string.IsNullOrWhiteSpace(nb.ApiKey)) nb.ApiKey = _config.Router.ApiKey;
-                _config.Router = nb;
-            }
-        }
+        // Worker 的独立模型绑定：前端传嵌套对象，缺字段就保留原值。
+        // Router 不再单独配（主对话就是 Router，用的就是主模型）；老前端传来的 router 段直接忽略。
         if (a.TryGetProperty("worker", out var wb))
         {
             var nb = AppConfig.ReadBinding(wb);
@@ -659,6 +748,16 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
             }
         }
         if (a.TryGetProperty("useFreeKey", out _)) _config.UseFreeKey = GetBool(a, "useFreeKey");
+        // 语音：地址 / 音色 / 开关。Key 留空 = 不改（跟其它 Key 一个规矩）。
+        _config.TtsApiUrl = Str("ttsApiUrl", _config.TtsApiUrl);
+        // 音色留空 = 保持原样：设置页没有这个下拉时（老界面）传空，不该把配音清掉
+        string ttsModel = (GetStr(a, "ttsModel") ?? "").Trim();
+        if (ttsModel.Length > 0) _config.TtsModel = ttsModel;
+        if ((GetStr(a, "ttsApiKey") ?? "").Trim().Length > 0) _config.TtsApiKey = GetStr(a, "ttsApiKey")!.Trim();
+        _config.AsrApiUrl = Str("asrApiUrl", _config.AsrApiUrl);
+        if ((GetStr(a, "asrApiKey") ?? "").Trim().Length > 0) _config.AsrApiKey = GetStr(a, "asrApiKey")!.Trim();
+        if (a.TryGetProperty("voiceMuted", out _)) _config.VoiceMuted = GetBool(a, "voiceMuted");
+        if (a.TryGetProperty("voiceAuto", out _)) _config.VoiceAuto = GetBool(a, "voiceAuto");
         if (a.TryGetProperty("multimodalMain", out _)) _config.MultimodalMain = GetBool(a, "multimodalMain");
         if (a.TryGetProperty("useOllama", out _)) _config.UseOllama = GetBool(a, "useOllama");
         _config.UpdateUrl = Str("updateUrl", _config.UpdateUrl);
@@ -687,26 +786,27 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
             StoreProfile(prevUrl, prevKey, prevModel, prevFormat, "");
         // 再把当前这套记进它自己的档案（下次切回来就能一键恢复）
         StoreProfile(_config.ApiUrl, _config.ApiKey, _config.ApiModel, _config.ApiFormat, PlatformLabelFor(_config.ApiUrl));
-        // Router / Worker 单独指定的那家也记住：以后想切回同一个网关，下拉里就有
-        foreach (var b in new[] { _config.Router, _config.Worker })
-        {
-            if (b == null || !b.Configured) continue;
-            StoreProfile(b.ApiUrl, string.IsNullOrWhiteSpace(b.ApiKey) ? _config.ApiKey : b.ApiKey,
-                        b.ApiModel, b.ApiFormat, PlatformLabelFor(b.ApiUrl));
-        }
+        // Worker 单独指定的那家也记住：以后想切回同一个网关，下拉里就有
+        var wbinding = _config.Worker;
+        if (wbinding != null && wbinding.Configured)
+            StoreProfile(wbinding.ApiUrl, string.IsNullOrWhiteSpace(wbinding.ApiKey) ? _config.ApiKey : wbinding.ApiKey,
+                        wbinding.ApiModel, wbinding.ApiFormat, PlatformLabelFor(wbinding.ApiUrl));
         _config.Save();
         // 初始提示词（AGENT.md）：设置弹窗里一起提交，保存后立即对所有对话生效
         string? agentMd = GetStr(a, "agentMd");
         if (agentMd != null) SaveAgentMd(agentMd);
 
         _engine.ApplyConfig(EffectiveCfg);
-        _agent.ApplyConfig(RouterCfg);
+        _agent.ApplyConfig(EffectiveCfg);
         _clusterAgent.ApplyConfig(EffectiveCfg);
         string backend = _config.UseOllama ? "llm" : "auto";
         _agent.Backend = backend;
         _clusterAgent.Backend = backend;
         _agent.MultimodalMain = EffectiveCfg.MultimodalMain;
         _clusterAgent.MultimodalMain = EffectiveCfg.MultimodalMain;
+        // 语音设置也在这一页（流式朗读 / 静音 / TTS 地址与音色）。不调 SyncVoice 的话，
+        // 勾掉「流式朗读」只是把值写进 config，内存里的引擎照旧在合成 —— 还在花钱。
+        SyncVoice();
         string? mode = GetStr(a, "mode");
         if (!string.IsNullOrWhiteSpace(mode)) SetAgentMode(mode);
         if (a.TryGetProperty("fast", out _)) SetFast(GetBool(a, "fast"));
@@ -759,8 +859,9 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         if (!string.IsNullOrWhiteSpace(p.ApiFormat)) _config.ApiFormat = p.ApiFormat;
         _config.Save();
         _engine.ApplyConfig(EffectiveCfg);
-        _agent.ApplyConfig(RouterCfg);
+        _agent.ApplyConfig(EffectiveCfg);
         _clusterAgent.ApplyConfig(EffectiveCfg);
+        SyncVoice();   // 换了供应商，语音槽位也可能跟着换（TTS 的地址/Key 走同一份 agent 配置）
 
         string label = string.IsNullOrWhiteSpace(p.Label) ? url : p.Label;
         EmitSettings();
@@ -774,14 +875,19 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
     {
         model = (model ?? "").Trim();
         if (model.Length == 0) { Toast("模型名为空。", "error"); return; }
+        // 手动挑了单个模型 = 明确要退出混合 Agent，否则混合那套会把 ApiModel 盖掉，看起来「切了没生效」
+        bool leftHybrid = !string.IsNullOrWhiteSpace(_config.ActiveHybrid);
+        _config.ActiveHybrid = "";
         _config.ApiModel = model;
         StoreProfile(_config.ApiUrl, _config.ApiKey, _config.ApiModel, _config.ApiFormat, PlatformLabelFor(_config.ApiUrl));
         _config.Save();
         _engine.ApplyConfig(EffectiveCfg);
-        _agent.ApplyConfig(RouterCfg);
+        _agent.ApplyConfig(EffectiveCfg);
         _clusterAgent.ApplyConfig(EffectiveCfg);
+        SyncVoice();
         EmitSettings();
-        Toast($"已切换到「{model}」。", "info");
+        if (leftHybrid) EmitHybrid();
+        Toast(leftHybrid ? $"已退出混合 Agent，切换到「{model}」。" : $"已切换到「{model}」。", "info");
     }
 
     private void SaveToken(string token)
@@ -808,7 +914,7 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         _config.ReasoningEffort = lv == "off" ? "" : lv;
         _config.Save();
         _engine.ApplyConfig(EffectiveCfg);
-        _agent.ApplyConfig(RouterCfg);
+        _agent.ApplyConfig(EffectiveCfg);
         _clusterAgent.ApplyConfig(EffectiveCfg);
         EmitSettings();
         EmitStatus(0);
@@ -837,6 +943,43 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
     }
     // 上传文件 / 打开路径
 
+    /// <summary>界面粘贴/拖拽图片：base64 落盘到 uploads，再走同一条附件通道（气泡 + 上下文注入）。</summary>
+    private void UploadImage(string? name, string? data, int kind)
+    {
+        if (string.IsNullOrWhiteSpace(data)) return;
+        string b64 = data;
+        string ext = ".png";
+        int comma = data.IndexOf(',');
+        if (data.StartsWith("data:", StringComparison.OrdinalIgnoreCase) && comma > 0)
+        {
+            string head = data[..comma];
+            int semi = head.IndexOf(';');
+            string mime = semi > 0 ? head[5..semi] : "";
+            ext = mime.ToLowerInvariant() switch
+            {
+                "image/jpeg" or "image/jpg" => ".jpg",
+                "image/webp" => ".webp",
+                "image/gif" => ".gif",
+                _ => ".png",
+            };
+            b64 = data[(comma + 1)..];
+        }
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(b64);
+            if (bytes.Length == 0) return;
+            string dir = Path.Combine(_dataDir, "uploads");
+            Directory.CreateDirectory(dir);
+            string stem = string.IsNullOrWhiteSpace(name) ? "paste" : Path.GetFileNameWithoutExtension(name);
+            foreach (char bad in Path.GetInvalidFileNameChars()) stem = stem.Replace(bad, '_');
+            if (stem.Length > 40) stem = stem[..40];
+            string file = Path.Combine(dir, $"{stem}-{DateTime.Now:HHmmss}-{Guid.NewGuid().ToString("N")[..4]}{ext}");
+            File.WriteAllBytes(file, bytes);
+            AttachFile(kind, file);
+        }
+        catch (Exception ex) { UiLog($"粘贴上传失败：{ex.Message}"); }
+    }
+
     /// <summary>外壳用文件选择器拿到路径后交给内核：复制进 data\uploads 并注入上下文。</summary>
     private void AttachFile(int kind, string path)
     {
@@ -847,7 +990,9 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
             string dir = Path.Combine(_dataDir, "uploads");
             Directory.CreateDirectory(dir);
             string dest = Path.Combine(dir, Path.GetFileName(path));
-            File.Copy(path, dest, true);
+            // 源文件已经在 uploads 里（界面粘贴上传的图片）就不要再复制到自己身上
+            if (!string.Equals(Path.GetFullPath(path), Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                File.Copy(path, dest, true);
             var fi = new FileInfo(dest);
             long kb = Math.Max(1, (fi.Length + 1023) / 1024);
             string name = Path.GetFileName(dest);
@@ -915,6 +1060,19 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
         catch (Exception ex) { Toast("打开浏览器失败：" + ex.Message + "（手动访问 " + url + "吧）", "error"); }
     }
 
+    /// <summary>设置页里的 WorkBuddy 关联：检测到本机客户端就打开它，没装就打开官网。</summary>
+    private void OpenWorkBuddy()
+    {
+        string msg = WorkBuddyLink.Open();
+        Toast(msg, msg.StartsWith("打开失败", StringComparison.Ordinal) ? "error" : "info");
+    }
+
+    private object WorkBuddyJson()
+    {
+        var wb = WorkBuddyLink.Detect();
+        return new { installed = wb.Installed, path = wb.Path, version = wb.Version, site = WorkBuddyLink.Site };
+    }
+
     // 一键安装 Ollama
 
     private async Task InstallOllamaAsync()
@@ -961,7 +1119,7 @@ AI 助手 / Agent 集群 / 桌宠浮窗都用同一份，会话界面里改不�
             _config.Save();
             _agent.Backend = "llm";
             _clusterAgent.Backend = "llm";
-            _agent.ApplyConfig(RouterCfg);
+            _agent.ApplyConfig(EffectiveCfg);
             _clusterAgent.ApplyConfig(EffectiveCfg);
             AddAgentSys(_agentCur.Sid, " Ollama + 大模型安装完成，已切换到本地模型（不花 API 额度）。");
             EmitStatus(0);

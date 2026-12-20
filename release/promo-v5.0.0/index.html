@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>deepsleep v5.0.0 · 宣传片</title>
+<style>
+  :root{
+    --blue:#5b8cff; --purple:#a855f7; --cyan:#22d3ee; --pink:#f472b6;
+    --text:#eef2ff; --muted:#93a1c4; --line:rgba(150,170,255,.18);
+    --card:rgba(20,28,60,.55);
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:100%;height:100%;background:#03050c;overflow:hidden;font-family:"Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;color:var(--text)}
+  #viewport{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 40%,#0b1030 0%,#03050c 70%)}
+  #stage{position:relative;width:1280px;height:720px;transform-origin:center center;overflow:hidden;background:
+      radial-gradient(1000px 600px at 78% 18%,rgba(91,140,255,.16),transparent 62%),
+      radial-gradient(900px 620px at 12% 82%,rgba(168,85,247,.14),transparent 60%),
+      linear-gradient(135deg,#050817 0%,#0a0e24 48%,#070a1c 100%)}
+  #stage::before{content:"";position:absolute;inset:0;opacity:.28;background-image:
+      linear-gradient(rgba(120,150,255,.12) 1px,transparent 1px),linear-gradient(90deg,rgba(120,150,255,.12) 1px,transparent 1px);background-size:56px 56px;
+      mask-image:radial-gradient(circle at 50% 50%,#000 10%,transparent 78%)}
+  .glow{position:absolute;border-radius:50%;filter:blur(90px);opacity:.5;pointer-events:none}
+  .g1{width:460px;height:460px;background:#3b5bff;left:-120px;top:-120px}
+  .g2{width:520px;height:520px;background:#8b3bff;right:-160px;bottom:-180px;opacity:.4}
+  .stars{position:absolute;inset:0;pointer-events:none}
+  .star{position:absolute;width:2px;height:2px;border-radius:50%;background:#cdd8ff;opacity:.5;animation:tw 4s ease-in-out infinite}
+  @keyframes tw{0%,100%{opacity:.15}50%{opacity:.7}}
+
+  .scene{position:absolute;inset:0;display:none;padding:78px 96px}
+  .scene.on{display:block}
+  .wrap{position:relative;z-index:2;height:100%;display:flex;flex-direction:column;justify-content:center}
+  .kicker{display:inline-flex;align-items:center;gap:10px;font-size:15px;letter-spacing:3px;color:var(--cyan);font-weight:700;text-transform:uppercase;margin-bottom:22px}
+  .kicker::before{content:"";width:26px;height:2px;background:linear-gradient(90deg,var(--cyan),transparent)}
+  h1{font-size:66px;line-height:1.12;letter-spacing:-1.5px;font-weight:800;margin-bottom:20px}
+  h1 em{font-style:normal;background:linear-gradient(100deg,#7aa2ff,#a855f7 55%,#f472b6);-webkit-background-clip:text;background-clip:text;color:transparent}
+  h2{font-size:40px;line-height:1.2;font-weight:800;margin-bottom:16px;letter-spacing:-.5px}
+  .sub{font-size:23px;line-height:1.65;color:var(--muted);max-width:940px}
+  .hl{color:#cfe0ff;font-weight:700}
+
+  .grid{display:grid;gap:18px;margin-top:38px}
+  .g3{grid-template-columns:repeat(3,1fr)} .g2{grid-template-columns:repeat(2,1fr)}
+  .g4{grid-template-columns:repeat(4,1fr)} .g6{grid-template-columns:repeat(3,1fr)}
+  .tile{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:24px 26px;backdrop-filter:blur(9px);position:relative;overflow:hidden;min-height:118px}
+  .tile::after{content:"";position:absolute;left:0;top:0;width:100%;height:2px;background:linear-gradient(90deg,var(--blue),transparent);opacity:.7}
+  .tile b{display:block;font-size:15px;color:var(--cyan);letter-spacing:1px;margin-bottom:10px}
+  .tile .t{font-size:25px;font-weight:800;margin-bottom:7px}
+  .tile .d{font-size:16px;color:var(--muted);line-height:1.45}
+  .tile.purple::after{background:linear-gradient(90deg,var(--purple),transparent)}
+  .tile.pink::after{background:linear-gradient(90deg,var(--pink),transparent)}
+  .tile.cyan::after{background:linear-gradient(90deg,var(--cyan),transparent)}
+
+  .tags{display:flex;flex-wrap:wrap;gap:14px;margin-top:34px}
+  .tag{padding:13px 22px;border:1px solid var(--line);border-radius:999px;background:rgba(30,40,80,.42);font-size:19px;font-weight:600;backdrop-filter:blur(6px)}
+  .tag.on{border-color:transparent;background:linear-gradient(100deg,rgba(91,140,255,.3),rgba(168,85,247,.3));color:#fff}
+
+  .flow{display:flex;align-items:center;gap:16px;margin-top:36px;flex-wrap:wrap}
+  .node{padding:20px 26px;border-radius:16px;background:var(--card);border:1px solid var(--line);font-size:21px;font-weight:700;min-width:150px;text-align:center}
+  .node.hot{background:linear-gradient(100deg,rgba(91,140,255,.32),rgba(168,85,247,.32));border-color:rgba(150,170,255,.5)}
+  .arrow{font-size:26px;color:var(--cyan);font-weight:800}
+
+  .metrics{display:flex;gap:26px;margin-top:40px}
+  .metric{flex:1;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:26px 24px;text-align:center;backdrop-filter:blur(9px)}
+  .metric b{display:block;font-size:56px;line-height:1;background:linear-gradient(100deg,#7aa2ff,#a855f7);-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:900}
+  .metric span{display:block;margin-top:12px;font-size:17px;color:var(--muted)}
+
+  .banner{margin-top:34px;padding:22px 28px;border-radius:16px;border:1px solid rgba(34,211,238,.35);background:rgba(34,211,238,.08);font-size:20px;line-height:1.6;color:#d8f6ff;max-width:1000px}
+  .banner.p{border-color:rgba(168,85,247,.4);background:rgba(168,85,247,.09);color:#f0e2ff}
+
+  .code{margin-top:30px;background:rgba(6,10,26,.85);border:1px solid var(--line);border-radius:16px;padding:22px 26px;font-family:Consolas,monospace;font-size:18px;line-height:1.8;color:#b9c8ff;max-width:880px}
+  .code .c{color:#6470a0} .code .k{color:var(--pink)} .code .s{color:#7ee0c0}
+
+  /* 封面 */
+  .cover{align-items:center;text-align:center;justify-content:center}
+  .whale{width:230px;height:230px;object-fit:contain;filter:drop-shadow(0 18px 40px rgba(91,140,255,.45));margin-bottom:6px}
+  .ver{font-size:118px;font-weight:900;letter-spacing:-4px;background:linear-gradient(100deg,#8ab0ff,#a855f7 55%,#f472b6);-webkit-background-clip:text;background-clip:text;color:transparent;line-height:1}
+  .brief{font-size:26px;color:var(--muted);margin-top:18px;letter-spacing:1px}
+  .line{width:120px;height:3px;background:linear-gradient(90deg,transparent,var(--cyan),transparent);margin:26px auto 0}
+
+  /* 光标演示 */
+  .cursorwrap{position:relative;margin-top:30px;height:210px;border-radius:18px;border:1px solid var(--line);background:linear-gradient(135deg,rgba(12,18,44,.9),rgba(20,14,48,.9));overflow:hidden}
+  .rail{position:absolute;left:8%;right:8%;top:50%;height:2px;background:linear-gradient(90deg,transparent,rgba(120,150,255,.4),transparent)}
+  .cursor-whale{position:absolute;width:56px;top:calc(50% - 28px);left:8%;transition:none;filter:drop-shadow(0 6px 14px rgba(91,140,255,.6))}
+  .reticle{position:absolute;width:46px;height:46px;border:2px solid var(--cyan);border-radius:50%;top:calc(50% - 23px);left:60%;box-shadow:0 0 24px rgba(34,211,238,.5)}
+  .reticle::after{content:"";position:absolute;inset:8px;border:1px dashed rgba(34,211,238,.7);border-radius:50%}
+  .clabel{position:absolute;bottom:14px;left:20px;font-size:15px;color:var(--muted)}
+
+  /* 波形 */
+  .wave{display:flex;align-items:center;gap:8px;height:120px;margin-top:30px}
+  .wave i{width:9px;border-radius:6px;background:linear-gradient(180deg,var(--cyan),var(--blue));display:block;opacity:.85}
+
+  .outro{align-items:center;text-align:center;justify-content:center}
+  .outro .whale{width:180px;height:180px}
+  .cta{margin-top:28px;font-size:24px;color:#fff;letter-spacing:2px}
+  .cta small{display:block;font-size:17px;color:var(--muted);letter-spacing:0;margin-top:12px}
+
+  /* HUD */
+  #hud{position:absolute;left:0;right:0;bottom:0;z-index:20;padding:14px 30px 16px;display:flex;align-items:center;gap:14px;
+       background:linear-gradient(0deg,rgba(2,4,12,.92),transparent);opacity:0;transition:opacity .25s}
+  #stage:hover #hud,#hud.show{opacity:1}
+  #bar{flex:1;height:5px;border-radius:6px;background:rgba(255,255,255,.13);cursor:pointer;overflow:hidden}
+  #fill{height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--purple),var(--cyan));border-radius:6px}
+  .btn{width:34px;height:34px;border-radius:9px;border:1px solid var(--line);background:rgba(20,28,60,.7);color:#dbe6ff;cursor:pointer;font-size:15px;display:flex;align-items:center;justify-content:center}
+  .btn:hover{background:rgba(60,80,160,.6)}
+  #tcode{font-family:Consolas,monospace;font-size:13px;color:var(--muted);min-width:96px;text-align:right}
+  #chapter{position:absolute;top:22px;right:30px;font-size:13px;color:var(--muted);letter-spacing:2px;z-index:20}
+  #counter{position:absolute;top:22px;left:30px;font-size:13px;color:var(--muted);letter-spacing:2px;z-index:20}
+</style>
+</head>
+<body>
+<div id="viewport"><div id="stage">
+  <div class="glow g1"></div><div class="glow g2"></div>
+  <div class="stars" id="stars"></div>
+  <div id="scenes"></div>
+  <div id="counter">01 / 18</div>
+  <div id="chapter">DEEPSLEEP · V5</div>
+  <div id="hud">
+    <button class="btn" id="prev" title="上一幕">◀</button>
+    <button class="btn" id="play" title="播放/暂停">❚❚</button>
+    <button class="btn" id="next" title="下一幕">▶</button>
+    <div id="bar"><div id="fill"></div></div>
+    <div id="tcode">00:00 / 00:00</div>
+    <button class="btn" id="fs" title="全屏">⛶</button>
+  </div>
+</div></div>
+<script>
+// ============ 分镜脚本 ============
+const S=[
+ {d:5.6, cls:'cover', bg:'intro', html:`
+  <div class="wrap cover">
+    <img class="whale" src="pet.png" alt="deepsleep 鲸鱼" data-a="float" data-d="0.05">
+    <div class="ver" data-a="zoom" data-d="0.35">deepsleep</div>
+    <div class="brief" data-a="rise" data-d="0.7">V 5 . 0 . 0 &nbsp;·&nbsp; 让模型，真正动手</div>
+    <div class="line" data-a="fade" data-d="1.0"></div>
+  </div>`},
+
+ {d:5.2, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">WHAT IT IS · 它是什么</div>
+    <h1 data-a="rise" data-d="0.15">不只会聊天，<em>会动手</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">住在这台电脑里的 AI 助手。它不只回答问题，还能<span class="hl">真的把事情做完</span>。</p>
+    <div class="tags">
+      <div class="tag on" data-a="pop" data-d="0.45">运行命令</div>
+      <div class="tag" data-a="pop" data-d="0.55">读写文件</div>
+      <div class="tag" data-a="pop" data-d="0.65">搜索与研究</div>
+      <div class="tag" data-a="pop" data-d="0.75">看图识图</div>
+      <div class="tag" data-a="pop" data-d="0.85">生成图片视频</div>
+      <div class="tag" data-a="pop" data-d="0.95">操作鼠标键盘</div>
+      <div class="tag" data-a="pop" data-d="1.05">安装扩展</div>
+    </div>
+  </div>`},
+
+ {d:5.4, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">FUSION AGENT · 融合架构</div>
+    <h1 data-a="rise" data-d="0.15">六个槽位，<em>一个上下文</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">同一条会话历史，每一步换一个模型。每个槽位独立配地址与 Key，互不干扰。</p>
+    <div class="grid g6">
+      <div class="tile" data-a="pop" data-d="0.5"><b>01</b><div class="t">对话</div><div class="d">主模型 · 也是 Router</div></div>
+      <div class="tile purple" data-a="pop" data-d="0.6"><b>02</b><div class="t">看图</div><div class="d">图片直连多模态模型</div></div>
+      <div class="tile cyan" data-a="pop" data-d="0.7"><b>03</b><div class="t">画图</div><div class="d">豆包 / CogView / 自定义</div></div>
+      <div class="tile pink" data-a="pop" data-d="0.8"><b>04</b><div class="t">视频</div><div class="d">Seedance 等接口</div></div>
+      <div class="tile" data-a="pop" data-d="0.9"><b>05</b><div class="t">音频</div><div class="d">TTS / ASR 语音链路</div></div>
+      <div class="tile purple" data-a="pop" data-d="1.0"><b>06</b><div class="t">看视频</div><div class="d">视频理解模型</div></div>
+    </div>
+  </div>`},
+
+ {d:4.8, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">FOUR MODES · 收放由你</div>
+    <h2 data-a="rise" data-d="0.15">四种运行模式，随时切换</h2>
+    <p class="sub" data-a="rise" data-d="0.28">从只读规划到完全放开，边界清清楚楚。</p>
+    <div class="grid g4">
+      <div class="tile cyan" data-a="pop" data-d="0.5"><b>PLAN</b><div class="t">只规划</div><div class="d">只读 · 写入与命令硬拦截</div></div>
+      <div class="tile" data-a="pop" data-d="0.6"><b>CHAT</b><div class="t">纯聊天</div><div class="d">不碰电脑 · 按需联网</div></div>
+      <div class="tile purple" data-a="pop" data-d="0.7"><b>WORK</b><div class="t">工作</div><div class="d">默认 · 危险操作先确认</div></div>
+      <div class="tile pink" data-a="pop" data-d="0.8"><b>BOOM</b><div class="t">爆破</div><div class="d">命令与文件免确认</div></div>
+    </div>
+  </div>`},
+
+ {d:4.6, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">EVERYWHERE · 一套内核</div>
+    <h2 data-a="rise" data-d="0.15">同一套内核，随处可用</h2>
+    <p class="sub" data-a="rise" data-d="0.3">共用内核、共用界面、共用你的账号与配置。</p>
+    <div class="tags">
+      <div class="tag on" data-a="pop" data-d="0.5">Windows 桌面 · x64 / ARM</div>
+      <div class="tag" data-a="pop" data-d="0.62">安卓 APK</div>
+      <div class="tag" data-a="pop" data-d="0.74">macOS · Apple / Intel</div>
+      <div class="tag" data-a="pop" data-d="0.86">内核版 · 命令行</div>
+      <div class="tag" data-a="pop" data-d="0.98">免安装网页版</div>
+    </div>
+    <div class="banner" data-a="rise" data-d="1.15">全新安装不用先填 Key：自动领匿名设备令牌，内置「默认」Agent 直接开聊。</div>
+  </div>`},
+
+ // ===== v5 更新 =====
+ {d:5.4, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 01 · 安全</div>
+    <h1 data-a="rise" data-d="0.15">每一步，<em>都能回头</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">写入不再是一锤子买卖。三道保险，让 AI 改文件这件事变得可控。</p>
+    <div class="grid g3">
+      <div class="tile cyan" data-a="pop" data-d="0.5"><b>CHECKPOINT</b><div class="t">检查点</div><div class="d">覆盖前自动快照 · 一键撤销这次写入</div></div>
+      <div class="tile purple" data-a="pop" data-d="0.62"><b>READ-BEFORE-WRITE</b><div class="t">读后写</div><div class="d">没读过就不许覆盖 · 堵住盲改</div></div>
+      <div class="tile pink" data-a="pop" data-d="0.74"><b>TRACES</b><div class="t">运行轨迹</div><div class="d">每次工具与模型调用留痕 · 可追溯</div></div>
+    </div>
+  </div>`},
+
+ {d:4.4, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 02 · 只读规划</div>
+    <h2 data-a="rise" data-d="0.15">先看方案，<span class="hl">再动手</span></h2>
+    <p class="sub" data-a="rise" data-d="0.3">plan 模式下，读文件、搜索、抓网页、看图照常；写入、删除、跑命令、生成、拆任务全部硬拦。</p>
+    <div class="flow">
+      <div class="node" data-a="left" data-d="0.5">你的需求</div><div class="arrow" data-a="fade" data-d="0.65">→</div>
+      <div class="node hot" data-a="pop" data-d="0.75">PLAN · 只读</div><div class="arrow" data-a="fade" data-d="0.9">→</div>
+      <div class="node" data-a="right" data-d="1.0">你确认</div><div class="arrow" data-a="fade" data-d="1.1">→</div>
+      <div class="node hot" data-a="right" data-d="1.2">动手执行</div>
+    </div>
+    <div class="banner" data-a="rise" data-d="1.3">连"拆给子智能体"这条后门也一并堵上了。</div>
+  </div>`},
+
+ {d:5.6, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 03 · 原生工具调用</div>
+    <h1 data-a="rise" data-d="0.15">工具调用，<em>走原生</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">不再靠模型手拼 JSON。各家协议原生下发，参数带 Schema，一次可发多个并行调用。</p>
+    <div class="tags">
+      <div class="tag on" data-a="pop" data-d="0.5">OpenAI · tools</div>
+      <div class="tag" data-a="pop" data-d="0.6">Claude · tool_use</div>
+      <div class="tag" data-a="pop" data-d="0.7">Gemini · functionDeclarations</div>
+      <div class="tag" data-a="pop" data-d="0.8">Responses · function_call</div>
+    </div>
+    <div class="banner p" data-a="rise" data-d="1.0">参数解析修复：原生 number / boolean 不再被当成字符串丢弃 —— 操作电脑的 <b>x / y 坐标</b>终于准确落位。</div>
+  </div>`},
+
+ {d:5.2, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 04 · 思考与成本</div>
+    <h2 data-a="rise" data-d="0.15">想得更深，花得更少</h2>
+    <div class="grid g4">
+      <div class="tile" data-a="pop" data-d="0.5"><b>STREAM</b><div class="t">深度思考流式</div><div class="d">思考边生成边显示，三条协议全补齐</div></div>
+      <div class="tile purple" data-a="pop" data-d="0.6"><b>EFFORT</b><div class="t">思考强度</div><div class="d">关 / 低 / 中 / 高三档可调</div></div>
+      <div class="tile cyan" data-a="pop" data-d="0.7"><b>COMPACT</b><div class="t">上下文压缩</div><div class="d">窗口将满自动摘要，确定性规则</div></div>
+      <div class="tile pink" data-a="pop" data-d="0.8"><b>CACHE</b><div class="t">缓存断点</div><div class="d">长对话命中缓存按一成计费</div></div>
+    </div>
+  </div>`},
+
+ {d:6.0, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 05 · 全域稳定性</div>
+    <h1 data-a="rise" data-d="0.15">看不见的地方，<em>也修干净</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">穷尽式清查内核、前端、语音、账号、同步、并发与持久化。</p>
+    <div class="metrics">
+      <div class="metric" data-a="pop" data-d="0.5"><b data-count="21">0</b><span>编译警告 → 0</span></div>
+      <div class="metric" data-a="pop" data-d="0.62"><b data-count="25">0</b><span>原生工具回归全过</span></div>
+      <div class="metric" data-a="pop" data-d="0.74"><b data-count="4">0</b><span>语音回归全过</span></div>
+      <div class="metric" data-a="pop" data-d="0.86"><b data-count="3">0</b><span>并发 / 原子写 / 同步</span></div>
+    </div>
+    <div class="banner" data-a="rise" data-d="1.1">AsyncLocal 隔离并行状态 · 原子文件写入 · 云端恢复不再被旧配置冲掉。</div>
+  </div>`},
+
+ {d:5.0, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 06 · 架构归位</div>
+    <h1 data-a="rise" data-d="0.15">主模型，<em>就是 Router</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">主对话本身就是 Router：收消息、判定、派活都由它完成。没有第二套会架空界面的"Router 模型"。</p>
+    <div class="flow">
+      <div class="node hot" data-a="pop" data-d="0.5">主模型</div>
+      <div class="arrow" data-a="fade" data-d="0.65">＝</div>
+      <div class="node hot" data-a="pop" data-d="0.75">Router</div>
+      <div class="arrow" data-a="fade" data-d="0.9">·</div>
+      <div class="node" data-a="right" data-d="1.0">Worker 仍可单独指定</div>
+    </div>
+    <div class="banner p" data-a="rise" data-d="1.15">界面显示哪套，实际就跑哪套 —— 所见即所得。</div>
+  </div>`},
+
+ {d:5.2, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 07 · 语音</div>
+    <h2 data-a="rise" data-d="0.15">能听、会说，<span class="hl">也能停</span></h2>
+    <p class="sub" data-a="rise" data-d="0.3">TTS / ASR 全链路重写，流式朗读按句切分，通话是会话态、重启即挂断。</p>
+    <div class="wave" id="wave" data-a="fade" data-d="0.5"></div>
+    <div class="grid g4">
+      <div class="tile cyan" data-a="pop" data-d="0.7"><div class="t">按停止真停</div><div class="d">丢弃已排队朗读</div></div>
+      <div class="tile" data-a="pop" data-d="0.8"><div class="t">不念代码</div><div class="d">剥掉代码围栏</div></div>
+      <div class="tile purple" data-a="pop" data-d="0.9"><div class="t">可重播</div><div class="d">轮末语音留在气泡</div></div>
+      <div class="tile pink" data-a="pop" data-d="1.0"><div class="t">连续可用</div><div class="d">第二轮起照常朗读</div></div>
+    </div>
+  </div>`},
+
+ {d:5.8, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 08 · 虚拟光标</div>
+    <h1 data-a="rise" data-d="0.15">AI 操作电脑，<em>不抢你的鼠标</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">屏幕上画一只带准星的鲸鱼光标滑过去，系统光标纹丝不动。本版修复了淡入缺失 —— 鲸鱼终于真的看得见。</p>
+    <div class="cursorwrap" data-a="rise" data-d="0.5">
+      <div class="rail"></div>
+      <img class="cursor-whale" id="cwhale" src="pet.png" alt="虚拟光标">
+      <div class="reticle" id="reticle"></div>
+      <div class="clabel">WS_EX_TRANSPARENT · 点击穿透 &nbsp;|&nbsp; WS_EX_NOACTIVATE · 不抢焦点 &nbsp;|&nbsp; 后台点击 · 真光标不瞬移</div>
+    </div>
+  </div>`},
+
+ {d:5.6, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 09 · 外部 AI 代理</div>
+    <h1 data-a="rise" data-d="0.15">连接本机，<em>任何 AI 软件</em></h1>
+    <p class="sub" data-a="rise" data-d="0.3">不止豆包 CLI。本机装了什么 AI 工具，就能把它接进来，让它在背后替你对话、干活。</p>
+    <div class="flow">
+      <div class="node hot" data-a="pop" data-d="0.5">deepsleep</div>
+      <div class="arrow" data-a="fade" data-d="0.65">⇄</div>
+      <div class="node" data-a="pop" data-d="0.75">豆包 CLI</div>
+      <div class="node" data-a="pop" data-d="0.85">Claude Code</div>
+      <div class="node" data-a="pop" data-d="0.95">Codex</div>
+      <div class="node" data-a="pop" data-d="1.05">本机任意 AI</div>
+    </div>
+    <div class="banner p" data-a="rise" data-d="1.2">把别人的能力，变成你这条会话里的一个工具 —— 一个入口，调度所有 AI。</div>
+  </div>`},
+
+ {d:5.0, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 10 · 连接与自动化</div>
+    <h2 data-a="rise" data-d="0.15">接得上，也自动得起来</h2>
+    <div class="grid g3">
+      <div class="tile cyan" data-a="pop" data-d="0.5"><b>BRIDGE</b><div class="t">文心助手通道</div><div class="d">后台浏览器桥接免费问答，撞验证自动弹窗</div></div>
+      <div class="tile purple" data-a="pop" data-d="0.62"><b>CONNECTORS</b><div class="t">连接器</div><div class="d">Blender / GitHub 等，连上才有对应工具</div></div>
+      <div class="tile pink" data-a="pop" data-d="0.74"><b>WORKFLOW</b><div class="t">工作流</div><div class="d">节点连线 · 素材缺失开跑前就说清</div></div>
+    </div>
+  </div>`},
+
+ {d:4.8, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">V5 UPDATE 11 · 常驻与同步</div>
+    <h2 data-a="rise" data-d="0.15">一直在，也不占地方</h2>
+    <div class="grid g3">
+      <div class="tile" data-a="pop" data-d="0.5"><b>TRAY</b><div class="t">托盘常驻</div><div class="d">关窗不退出 · 单实例复用</div></div>
+      <div class="tile purple" data-a="pop" data-d="0.62"><b>SYNC</b><div class="t">账号同步</div><div class="d">多端设置同步，Key 只传密文</div></div>
+      <div class="tile cyan" data-a="pop" data-d="0.74"><b>SECURE</b><div class="t">本机加密</div><div class="d">DPAPI / AES-256-GCM，配置无明文</div></div>
+    </div>
+  </div>`},
+
+ {d:5.2, html:`
+  <div class="wrap">
+    <div class="kicker" data-a="fade" data-d="0.05">BY THE NUMBERS · 一句话总结</div>
+    <h1 data-a="rise" data-d="0.15">一个助手，<em>一整支团队</em></h1>
+    <div class="metrics">
+      <div class="metric" data-a="pop" data-d="0.5"><b data-count="21">0</b><span>内置工具</span></div>
+      <div class="metric" data-a="pop" data-d="0.62"><b data-count="6">0</b><span>融合槽位</span></div>
+      <div class="metric" data-a="pop" data-d="0.74"><b data-count="4">0</b><span>模型协议</span></div>
+      <div class="metric" data-a="pop" data-d="0.86"><b data-count="5">0</b><span>运行平台</span></div>
+    </div>
+  </div>`},
+
+ {d:6.4, cls:'outro', html:`
+  <div class="wrap outro">
+    <img class="whale" src="pet.png" alt="deepsleep 鲸鱼" data-a="float" data-d="0.1">
+    <div class="ver" data-a="zoom" data-d="0.5" style="font-size:88px">deepsleep</div>
+    <div class="brief" data-a="rise" data-d="0.9">V 5 . 0 . 0</div>
+    <div class="cta" data-a="rise" data-d="1.3">装完，直接能聊<small>本地 AI 助手 · 让模型真正动手</small></div>
+  </div>`}
+];
+
+// ============ 引擎 ============
+const stage=document.getElementById('stage'), scenesBox=document.getElementById('scenes');
+const fill=document.getElementById('fill'), tcode=document.getElementById('tcode'), counter=document.getElementById('counter');
+const playBtn=document.getElementById('play'), hud=document.getElementById('hud');
+const DUR=S.reduce((a,s)=>a+s.d,0);
+const START=S.map((_,i)=>S.slice(0,i).reduce((a,s)=>a+s.d,0));
+const clamp=(v,a=0,b=1)=>Math.max(a,Math.min(b,v));
+const ease=t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+
+// 星空
+(function(){const box=document.getElementById('stars');let h='';for(let i=0;i<70;i++){const x=(i*137.5)%100,y=(i*61.8)%100;h+='<i class="star" style="left:'+x+'%;top:'+y+'%;animation-delay:'+((i%7)*0.6)+'s"></i>';}box.innerHTML=h;})();
+// 波形柱
+(function(){const w=document.getElementById('wave');if(!w)return;})();
+
+const nodes=S.map((s,i)=>{const d=document.createElement('div');d.className='scene'+(s.cls?' '+s.cls:'');d.innerHTML=s.html;scenesBox.appendChild(d);
+  d.querySelectorAll('[data-count]').forEach(e=>e.dataset.target=e.dataset.count);
+  return d;});
+
+let time=0, playing=true, last=performance.now();
+function applyAnim(scene,p){
+  scene.querySelectorAll('[data-a]').forEach(el=>{
+    const a=el.dataset.a, delay=parseFloat(el.dataset.d||0), q=ease(clamp((p-delay)/0.62));
+    let tr='', op=q;
+    if(a==='rise')tr='translateY('+((1-q)*30).toFixed(1)+'px)';
+    else if(a==='left')tr='translateX('+((1-q)*-38).toFixed(1)+'px)';
+    else if(a==='right')tr='translateX('+((1-q)*38).toFixed(1)+'px)';
+    else if(a==='pop')tr='scale('+(0.86+0.14*q).toFixed(3)+')';
+    else if(a==='zoom')tr='scale('+(0.9+0.1*q).toFixed(3)+')';
+    else if(a==='float')tr='translateY('+((1-q)*26 - Math.sin(p*3)*6).toFixed(1)+'px)';
+    else if(a==='fade')tr='';
+    el.style.transform=tr; el.style.opacity=op.toFixed(3);
+  });
+  scene.querySelectorAll('[data-count]').forEach(el=>{
+    const t=parseInt(el.dataset.target||'0',10), q=ease(clamp((p-0.45)/0.9));
+    el.textContent=Math.round(t*q);
+  });
+  // 光标演示
+  const cw=scene.querySelector('#cwhale'), rt=scene.querySelector('#reticle');
+  if(cw&&rt){const q=ease(clamp((p-0.35)/0.5));const l=8+q*52;cw.style.left=l+'%';rt.style.left=(l+4)+'%';cw.style.opacity=String(clamp(q*1.6));}
+  // 波形
+  const wv=scene.querySelector('#wave');
+  if(wv&&!wv.dataset.built){let h='';for(let i=0;i<44;i++)h+='<i style="height:'+(18+Math.abs(Math.sin(i*0.7))*70)+'px"></i>';wv.innerHTML=h;wv.dataset.built='1';}
+}
+function render(){
+  time=clamp(time,0,DUR);
+  let i=0;for(let k=0;k<S.length;k++){if(time<START[k]+S[k].d){i=k;break;}i=k;}
+  const p=clamp((time-START[i])/S[i].d);
+  nodes.forEach((n,k)=>{
+    if(k===i){n.classList.add('on');const fc=ease(clamp(p/0.11)),fo=ease(clamp((1-p)/0.09));n.style.opacity=String(Math.min(fc,fo));n.style.transform='translateY('+((1-fc)*16-(1-fo)*12).toFixed(1)+'px)';applyAnim(n,p);}
+    else {n.classList.remove('on');n.style.opacity='0';}
+  });
+  fill.style.width=(time/DUR*100)+'%';
+  tcode.textContent=fmt(time)+' / '+fmt(DUR);
+  counter.textContent=String(i+1).padStart(2,'0')+' / '+String(S.length).padStart(2,'0');
+}
+function fmt(t){const m=Math.floor(t/60),s=Math.floor(t%60);return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}
+function loop(now){const dt=(now-last)/1000;last=now;if(playing){time+=dt;if(time>=DUR){time=DUR;playing=false;playBtn.textContent='▶';}}render();requestAnimationFrame(loop);}
+
+function fit(){const s=Math.min(innerWidth/1280,innerHeight/720);stage.style.transform='scale('+s+')';}
+addEventListener('resize',fit);fit();
+
+playBtn.onclick=()=>{if(time>=DUR)time=0;playing=!playing;playBtn.textContent=playing?'❚❚':'▶';hud.classList.add('show');};
+document.getElementById('prev').onclick=()=>{let i=0;for(let k=0;k<S.length;k++)if(time>=START[k])i=k;i=Math.max(0,i-1);time=START[i]+0.001;render();};
+document.getElementById('next').onclick=()=>{let i=0;for(let k=0;k<S.length;k++)if(time>=START[k])i=k;i=Math.min(S.length-1,i+1);time=START[i]+0.001;render();};
+document.getElementById('bar').onclick=e=>{const r=e.currentTarget.getBoundingClientRect();time=clamp((e.clientX-r.left)/r.width)*DUR;render();};
+document.getElementById('fs').onclick=()=>{if(!document.fullscreenElement)stage.requestFullscreen?.();else document.exitFullscreen?.();};
+addEventListener('keydown',e=>{
+  if(e.code==='Space'){e.preventDefault();playBtn.click();}
+  else if(e.code==='ArrowRight')document.getElementById('next').click();
+  else if(e.code==='ArrowLeft')document.getElementById('prev').click();
+  else if(e.key.toLowerCase()==='f')document.getElementById('fs').click();
+  else if(e.key.toLowerCase()==='r'){time=0;playing=true;playBtn.textContent='❚❚';render();}
+});
+
+// 导出用接口：?t=秒 定位并暂停；window.PROMO.seek(t)
+const q=new URLSearchParams(location.search);
+if(q.has('t')){time=parseFloat(q.get('t'))||0;playing=false;playBtn.textContent='▶';hud.classList.add('show');}
+window.PROMO={seek(t){time=clamp(parseFloat(t)||0,DUR);playing=false;playBtn.textContent='▶';render();},get duration(){return DUR;},get scenes(){return S.length;},get time(){return time;}};
+render();requestAnimationFrame(loop);
+</script>
+</body>
+</html>

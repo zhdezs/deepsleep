@@ -34,7 +34,10 @@ internal sealed class Res
     private readonly NetworkStream _s;
     public int Status = 200;
     public readonly Dictionary<string, string> Headers = new();
-    private bool _sent;
+    /// <summary>响应头是否已经发过。一次请求只能有一个响应：以前没有这个判断，
+    /// 某个处理分支多调一次 Send 就会把第二个 HTTP 响应追加到同一个 socket 上，
+    /// 客户端按第一个 Content-Length 读完再看到后面的垃圾，表现成「偶发白屏 / 流断」。</summary>
+    private int _sent;
 
     public Res(NetworkStream s) { _s = s; }
 
@@ -44,8 +47,11 @@ internal sealed class Res
         404 => "Not Found", 500 => "Internal Server Error", _ => "OK",
     };
 
-    private async Task HeadAsync(int status, string type, long? len, bool chunked)
+    private async Task<bool> HeadAsync(int status, string type, long? len, bool chunked)
     {
+        // 已经发过响应头就直接放弃这一次写：宁可少一个 body，也别把协议踩坏
+        if (Interlocked.Exchange(ref _sent, 1) != 0) return false;
+
         Status = status;
         var sb = new StringBuilder();
         sb.Append("HTTP/1.1 ").Append(status).Append(' ').Append(Reason(status)).Append("\r\n");
@@ -54,13 +60,15 @@ internal sealed class Res
         if (chunked) sb.Append("Transfer-Encoding: chunked\r\n");
         else if (len.HasValue) sb.Append("Content-Length: ").Append(len.Value).Append("\r\n");
         sb.Append("Connection: close\r\n\r\n");
-        _sent = true;
         await _s.WriteAsync(Encoding.UTF8.GetBytes(sb.ToString()));
+        return true;
     }
 
     public async Task SendAsync(byte[] data, string type, int status = 200)
     {
-        await HeadAsync(status, type, data.Length, false);
+        // 头没发出去（这次请求已经有响应了）就别再写 body：否则那截字节会被客户端
+        // 当成下一个响应的开头，整条连接就废了。
+        if (!await HeadAsync(status, type, data.Length, false)) return;
         if (data.Length > 0) await _s.WriteAsync(data);
         await _s.FlushAsync();
     }
@@ -71,7 +79,7 @@ internal sealed class Res
     public Task SendJsonAsync(string json, int status = 200)
         => SendAsync(Encoding.UTF8.GetBytes(json), "application/json; charset=utf-8", status);
 
-    public Task SendEmptyAsync(int status) => HeadAsync(status, "", 0, false);
+    public async Task SendEmptyAsync(int status) { await HeadAsync(status, "", 0, false); }
 
     public async Task StartSseAsync()
     {
@@ -79,7 +87,7 @@ internal sealed class Res
     }
 
     /// <summary>开始一段分块流（SSE / MJPEG 都用它）。</summary>
-    public async Task StartStreamAsync(string type) => await HeadAsync(200, type, null, true);
+    public async Task StartStreamAsync(string type) { await HeadAsync(200, type, null, true); }
 
     /// <summary>往分块流里写一块。</summary>
     public async Task ChunkAsync(byte[] b)

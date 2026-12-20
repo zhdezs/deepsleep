@@ -13,10 +13,14 @@ public static class Platform
     public static bool IsWindows { get; } = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
     public static bool IsMacOS { get; } = RuntimeInformation.IsOSPlatform(OSPlatform.OSX);
 
+    /// <summary>安卓（.NET Android 宿主）。 和鸿蒙一样，IsOSPlatform(Linux) 在安卓上也是 true，
+    /// 所以必须先认这一条，否则安卓会被当成 Linux 去做 tar 解包式升级。</summary>
+    public static bool IsAndroid { get; } = OperatingSystem.IsAndroid();
+
     /// <summary>鸿蒙（HarmonyOS）。 注意：鸿蒙的 libc 是 musl 兼容的，.NET 在那边 IsOSPlatform(Linux)会返回 true —— 光看 IsLinux 分不出来。</summary>
     public static bool IsHarmony { get; } = DetectHarmony();
 
-    public static bool IsLinux { get; } = !IsWindows && !IsMacOS;
+    public static bool IsLinux { get; } = !IsWindows && !IsMacOS && !IsAndroid;
 
     private static bool DetectHarmony()
     {
@@ -30,9 +34,9 @@ public static class Platform
         return false;
     }
 
-    /// <summary>平台短名：windows / macos / linux / harmony（界面文案用）。</summary>
+    /// <summary>平台短名：windows / macos / linux / harmony / android（界面文案用）。</summary>
     public static string DisplayName =>
-        IsWindows ? "Windows" : IsMacOS ? "macOS" : IsHarmony ? "HarmonyOS" : "Linux";
+        IsWindows ? "Windows" : IsMacOS ? "macOS" : IsAndroid ? "Android" : IsHarmony ? "HarmonyOS" : "Linux";
 
     /// <summary>命令壳的名字（提示词 / 报错文案用）。</summary>
     public static string ShellName => IsWindows ? "PowerShell" : "shell";
@@ -51,6 +55,7 @@ public static class Platform
                 Architecture.Arm => "arm",
                 _ => "x64",
             };
+            if (IsAndroid) return "android-" + arch;   // 安卓包按 ABI 分 arm64 / x64 两份
             return (IsMacOS ? "osx" : "linux") + "-" + arch;
         }
     }
@@ -58,8 +63,8 @@ public static class Platform
     /// <summary>这个平台可执行文件的扩展名（Windows 是 .exe，其余为空）。</summary>
     public static string ExeSuffix => IsWindows ? ".exe" : "";
 
-    /// <summary>平台专属的发布包文件名（Linux/macOS 用 tar.gz，Windows 用 exe/zip）。</summary>
-    public static string PackageSuffix => IsWindows ? ".exe" : ".tar.gz";
+    /// <summary>平台专属的发布包文件名（Linux/macOS 用 tar.gz，Windows 用 exe，安卓是 apk）。</summary>
+    public static string PackageSuffix => IsWindows ? ".exe" : IsAndroid ? ".apk" : ".tar.gz";
 
     /// <summary>宿主可执行文件名（Windows 是 deepsleep.exe，Unix 是 deepsleep-core）。</summary>
     public static string HostExeName => IsWindows ? "deepsleep.exe" : "deepsleep-core";

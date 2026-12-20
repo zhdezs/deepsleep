@@ -41,10 +41,14 @@ public sealed class ConversationDto
 {
     public string Title { get; set; } = "";
     public int Sid { get; set; }
+    /// <summary>会话模式（normal / design）。老数据没有这个字段，读出来就是 normal。</summary>
+    public string Mode { get; set; } = "normal";
     public string Created { get; set; } = "";
     public bool AutoApprove { get; set; }
     public Dictionary<string, DateTimeOffset> CapabilityGrants { get; set; } = new();
     public bool IsPinned { get; set; }
+    /// <summary>归档态（整个会话收进设置里的归档区）。</summary>
+    public bool IsArchived { get; set; }
     public List<ChatMessageDto> Messages { get; set; } = new();
 }
 
@@ -72,7 +76,7 @@ public static class ConversationStore
                 ["counter"] = counter,
                 ["cluster"] = cluster,
             };
-            File.WriteAllText(PathFor(dataDir), JsonSerializer.Serialize(payload, JsonOpts));
+            AtomicFile.WriteAllText(PathFor(dataDir), JsonSerializer.Serialize(payload, JsonOpts));
         }
         catch { /* 保存失败不影响运行 */ }
     }
